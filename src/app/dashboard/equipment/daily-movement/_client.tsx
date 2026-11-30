@@ -1,227 +1,2111 @@
 "use client";
 
-import { useState } from "react";
-import { Download, TrendingUp, TrendingDown, ArrowRight } from "lucide-react";
+import React, { useState, useRef, useCallback, useMemo, useEffect } from "react";
+import {
+  Download, Upload, X, FileSpreadsheet,
+  TrendingUp, TrendingDown, AlertCircle, Package,
+} from "lucide-react";
+import ExcelJS from "exceljs";
+import * as XLSX from "xlsx";
+import {
+  CONTAINER_TYPES, IN_MOVEMENTS, OUT_MOVEMENTS, CARRIERS,
+  type ContainerCounts, type DailyMovementRecord,
+} from "@/types";
 
-// ── Mock data ─────────────────────────────────────────────────
-const TODAY = "17 November 2026";
+// ══════════════════════════════════════════════════════════════
+// CONSTANTS & TYPES
+// ══════════════════════════════════════════════════════════════
 
-const SUMMARY = [
-  { label: "Total Gate-In",   value: 12, sub: "unit masuk hari ini",   up: true,  trend: "+3 vs kemarin" },
-  { label: "Total Gate-Out",  value: 8,  sub: "unit keluar hari ini",  up: true,  trend: "+1 vs kemarin" },
-  { label: "Net Movement",    value: +4, sub: "penambahan bersih",      up: true,  trend: "Stok naik" },
-  { label: "Waiting Release", value: 2,  sub: "menunggu release",       up: false, trend: "Perlu tindak" },
-];
+const ZERO_COUNTS: ContainerCounts = { "20": 0, "40GP": 0, "40HC": 0, "40HR": 0, "45": 0 };
 
-const MONTHLY = [
-  { month: "Mei", gateIn: 8,  gateOut: 7  },
-  { month: "Jun", gateIn: 10, gateOut: 9  },
-  { month: "Jul", gateIn: 11, gateOut: 10 },
-  { month: "Agu", gateIn: 13, gateOut: 11 },
-  { month: "Sep", gateIn: 12, gateOut: 10 },
-  { month: "Okt", gateIn: 12, gateOut: 8  },
-];
-const maxBar = Math.max(...MONTHLY.map(m => m.gateIn));
-
-const KPI_BARS = [
-  { label: "Utilisasi armada",     pct: 70 },
-  { label: "Ketepatan gate-out",   pct: 92 },
-  { label: "Kontainer siap pakai", pct: 85 },
-];
-
-type MvtStatus = "gate-in" | "gate-out" | "waiting" | "release";
-
-interface Movement {
-  id: string;
-  time: string;
-  containerNo: string;
-  type: string;
-  status: MvtStatus;
-  client: string;
-  location: string;
-  driver?: string;
-  sealNo?: string;
-}
-
-const MOVEMENTS: Movement[] = [
-  { id: "M001", time: "07:12", containerNo: "SITC1234567", type: "20GP", status: "gate-in",  client: "SITC Container Lines",   location: "CY Merak — Block A", driver: "Budi S.",  sealNo: "SMRT-S-220341" },
-  { id: "M002", time: "07:45", containerNo: "WHLU8876543", type: "40HC", status: "gate-out", client: "Wan Hai Lines",           location: "CY Merak — Block B", driver: "Andi R." },
-  { id: "M003", time: "08:00", containerNo: "PILN5543210", type: "40GP", status: "gate-in",  client: "PIL (Pacific Int'l Lines)",location: "CY Panjang — Block C", driver: "Hendra K.", sealNo: "SMRT-S-220355" },
-  { id: "M004", time: "08:30", containerNo: "MRTU3312890", type: "20GP", status: "waiting",  client: "Meratus Line",           location: "Waiting Area",       driver: "Rudi M." },
-  { id: "M005", time: "09:00", containerNo: "SITC9988001", type: "40HC", status: "gate-out", client: "SITC Container Lines",   location: "CY Merak — Block A", driver: "Doni P." },
-  { id: "M006", time: "09:15", containerNo: "TNTL6677123", type: "20GP", status: "gate-in",  client: "Tanto Intim Line",       location: "CY Panjang — Block A", driver: "Fajar W.", sealNo: "SMRT-S-220360" },
-  { id: "M007", time: "09:45", containerNo: "WHLU1123456", type: "20RF", status: "gate-in",  client: "Wan Hai Lines",          location: "Reefer Area — Merak", driver: "Irwan S.", sealNo: "SMRT-S-220344" },
-  { id: "M008", time: "10:00", containerNo: "PILN7765432", type: "40GP", status: "release",  client: "PIL (Pacific Int'l Lines)",location: "Inspection Area",   driver: "Guntur A." },
-  { id: "M009", time: "10:30", containerNo: "SITC4455667", type: "20GP", status: "gate-out", client: "SITC Container Lines",   location: "CY Merak — Block D", driver: "Yusuf H." },
-  { id: "M010", time: "11:00", containerNo: "MRTU8899012", type: "40HC", status: "gate-in",  client: "Meratus Line",           location: "CY Panjang — Block B", driver: "Hasan R.", sealNo: "SMRT-S-220370" },
-  { id: "M011", time: "11:30", containerNo: "SITC2211334", type: "20GP", status: "gate-in",  client: "SITC Container Lines",   location: "CY Merak — Block C", driver: "Rizal M.", sealNo: "SMRT-S-220375" },
-  { id: "M012", time: "12:00", containerNo: "TNTL9900112", type: "40GP", status: "waiting",  client: "Tanto Intim Line",       location: "Waiting Area",       driver: "Surya D." },
-];
-
-const STATUS_STYLE: Record<MvtStatus, { badge: string; label: string; dot: string }> = {
-  "gate-in":  { badge: "bg-green-50 text-green-700 border border-green-200",  label: "Gate-In",  dot: "bg-green-500" },
-  "gate-out": { badge: "bg-blue-50 text-blue-700 border border-blue-200",     label: "Gate-Out", dot: "bg-blue-500" },
-  "waiting":  { badge: "bg-amber-50 text-amber-700 border border-amber-200",  label: "Waiting",  dot: "bg-amber-500" },
-  "release":  { badge: "bg-purple-50 text-purple-700 border border-purple-200",label: "Release", dot: "bg-purple-500" },
+const CONTAINER_LABELS: Record<string, string> = {
+  "20": "20'",
+  "40GP": "40' GP",
+  "40HC": "40' HC",
+  "40HR": "40' HR/FR/OT",
+  "45": "45'",
 };
 
-export default function DailyMovementClient() {
-  const [filterStatus, setFilterStatus] = useState<string>("all");
-  const [filterType, setFilterType] = useState<string>("all");
+const IN_LABELS: Record<string, string> = {
+  IMPORT: "IMPORT",
+  OB: "OB",
+  ONHIRE: "ON HIRE",
+};
 
-  const filtered = MOVEMENTS.filter(m => {
-    return (filterStatus === "all" || m.status === filterStatus)
-        && (filterType === "all" || m.type === filterType);
+const OUT_LABELS: Record<string, string> = {
+  EXPORT: "EXPORT",
+  REPO: "REPO",
+  FREEUSE: "FREEUSE",
+  OFFHIRE: "OFF HIRE",
+};
+
+// Table row (summary or per-carrier)
+interface TableRow {
+  date: string;
+  inImport: ContainerCounts;
+  inOB: ContainerCounts;
+  inOnHire: ContainerCounts;
+  outExport: ContainerCounts;
+  outRepo: ContainerCounts;
+  outFreeUse: ContainerCounts;
+  outOffHire: ContainerCounts;
+  stock: ContainerCounts;
+  totalBoxIn: number;
+  teuIn: number;
+  totalBoxOut: number;
+  teuOut: number;
+  totalInOut: number;
+  teuStock: number;
+  totalBoxStock: number;
+}
+
+// ══════════════════════════════════════════════════════════════
+// HELPER FUNCTIONS
+// ══════════════════════════════════════════════════════════════
+
+function calcTotalBox(c: ContainerCounts): number {
+  return c["20"] + c["40GP"] + c["40HC"] + c["40HR"] + c["45"];
+}
+
+function calcTEU(c: ContainerCounts): number {
+  return c["20"] * 1 + (c["40GP"] + c["40HC"] + c["40HR"]) * 2 + c["45"] * 2;
+}
+
+function addCounts(a: ContainerCounts, b: ContainerCounts): ContainerCounts {
+  return {
+    "20": a["20"] + b["20"],
+    "40GP": a["40GP"] + b["40GP"],
+    "40HC": a["40HC"] + b["40HC"],
+    "40HR": a["40HR"] + b["40HR"],
+    "45": a["45"] + b["45"],
+  };
+}
+
+function subCounts(a: ContainerCounts, b: ContainerCounts): ContainerCounts {
+  return {
+    "20": a["20"] - b["20"],
+    "40GP": a["40GP"] - b["40GP"],
+    "40HC": a["40HC"] - b["40HC"],
+    "40HR": a["40HR"] - b["40HR"],
+    "45": a["45"] - b["45"],
+  };
+}
+
+function formatDate(d: string): string {
+  const dt = new Date(d + "T00:00:00");
+  return dt.toLocaleDateString("id-ID", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+}
+
+function formatDateShort(d: string): string {
+  const dt = new Date(d + "T00:00:00");
+  return dt.toLocaleDateString("id-ID", { day: "2-digit", month: "short" });
+}
+
+/** Convert raw per-carrier records into table rows for a given carrier (or all) */
+function buildTableRows(
+  records: DailyMovementRecord[],
+  carrierFilter?: string,
+): TableRow[] {
+  const filtered = carrierFilter ? records.filter(r => r.carrier === carrierFilter) : records;
+
+  // Group by date
+  const byDate = new Map<string, DailyMovementRecord[]>();
+  for (const r of filtered) {
+    if (!byDate.has(r.date)) byDate.set(r.date, []);
+    byDate.get(r.date)!.push(r);
+  }
+
+  const dates = [...byDate.keys()].sort((a, b) => a.localeCompare(b));
+
+  // Determine opening stock (from the first record of each carrier)
+  const openingStockMap = new Map<string, ContainerCounts>();
+  for (const r of filtered) {
+    if (!openingStockMap.has(r.carrier)) {
+      openingStockMap.set(r.carrier, { ...r.openingStock });
+    }
+  }
+
+  // Running stock per carrier
+  const runningStock = new Map<string, ContainerCounts>();
+  for (const [carrier, os] of openingStockMap) {
+    runningStock.set(carrier, { ...os });
+  }
+
+  const rows: TableRow[] = [];
+
+  for (const date of dates) {
+    const dayRecords = byDate.get(date)!;
+
+    // Aggregate counts for the day
+    let aggInImport = { ...ZERO_COUNTS };
+    let aggInOB = { ...ZERO_COUNTS };
+    let aggInOnHire = { ...ZERO_COUNTS };
+    let aggOutExport = { ...ZERO_COUNTS };
+    let aggOutRepo = { ...ZERO_COUNTS };
+    let aggOutFreeUse = { ...ZERO_COUNTS };
+    let aggOutOffHire = { ...ZERO_COUNTS };
+
+    for (const r of dayRecords) {
+      aggInImport = addCounts(aggInImport, r.inImport);
+      aggInOB = addCounts(aggInOB, r.inOB);
+      aggInOnHire = addCounts(aggInOnHire, r.inOnHire);
+      aggOutExport = addCounts(aggOutExport, r.outExport);
+      aggOutRepo = addCounts(aggOutRepo, r.outRepo);
+      aggOutFreeUse = addCounts(aggOutFreeUse, r.outFreeUse);
+      aggOutOffHire = addCounts(aggOutOffHire, r.outOffHire);
+
+      // Update running stock
+      const cur = runningStock.get(r.carrier) ?? { ...ZERO_COUNTS };
+      const totalIn = addCounts(addCounts(r.inImport, r.inOB), r.inOnHire);
+      const totalOut = addCounts(addCounts(addCounts(r.outExport, r.outRepo), r.outFreeUse), r.outOffHire);
+      runningStock.set(r.carrier, subCounts(addCounts(cur, totalIn), totalOut));
+    }
+
+    // Calculate stock (sum of all running stocks)
+    let stock = { ...ZERO_COUNTS };
+    for (const s of runningStock.values()) {
+      stock = addCounts(stock, s);
+    }
+
+    const totalInCounts = addCounts(addCounts(aggInImport, aggInOB), aggInOnHire);
+    const totalOutCounts = addCounts(addCounts(addCounts(aggOutExport, aggOutRepo), aggOutFreeUse), aggOutOffHire);
+    const totalBoxIn = calcTotalBox(totalInCounts);
+    const totalBoxOut = calcTotalBox(totalOutCounts);
+    const teuIn = calcTEU(totalInCounts);
+    const teuOut = calcTEU(totalOutCounts);
+    const teuStock = calcTEU(stock);
+    const totalBoxStock = calcTotalBox(stock);
+
+    rows.push({
+      date,
+      inImport: aggInImport,
+      inOB: aggInOB,
+      inOnHire: aggInOnHire,
+      outExport: aggOutExport,
+      outRepo: aggOutRepo,
+      outFreeUse: aggOutFreeUse,
+      outOffHire: aggOutOffHire,
+      stock,
+      totalBoxIn,
+      teuIn,
+      totalBoxOut,
+      teuOut,
+      totalInOut: totalBoxIn + totalBoxOut,
+      teuStock,
+      totalBoxStock,
+    });
+  }
+
+  return rows;
+}
+
+function hasContainerCounts(counts: ContainerCounts): boolean {
+  return CONTAINER_TYPES.some(type => counts[type] !== 0);
+}
+
+function calculateStockRecords(records: DailyMovementRecord[]): DailyMovementRecord[] {
+  const calculated = records.map(record => ({ ...record, stock: { ...ZERO_COUNTS } }));
+  const byCarrier = new Map<string, DailyMovementRecord[]>();
+
+  for (const record of calculated) {
+    const carrierRecords = byCarrier.get(record.carrier) ?? [];
+    carrierRecords.push(record);
+    byCarrier.set(record.carrier, carrierRecords);
+  }
+
+  for (const carrierRecords of byCarrier.values()) {
+    carrierRecords.sort((a, b) => a.date.localeCompare(b.date));
+    const openingStock = carrierRecords.find(record => hasContainerCounts(record.openingStock))?.openingStock
+      ?? carrierRecords[0]?.openingStock
+      ?? ZERO_COUNTS;
+    let runningStock = { ...openingStock };
+
+    for (const record of carrierRecords) {
+      const totalIn = addCounts(addCounts(record.inImport, record.inOB), record.inOnHire);
+      const totalOut = addCounts(
+        addCounts(addCounts(record.outExport, record.outRepo), record.outFreeUse),
+        record.outOffHire,
+      );
+      runningStock = subCounts(addCounts(runningStock, totalIn), totalOut);
+      record.stock = { ...runningStock };
+    }
+  }
+
+  return calculated;
+}
+
+// ══════════════════════════════════════════════════════════════
+// SEED DATA  — semua carrier dari template Excel
+// ══════════════════════════════════════════════════════════════
+
+/** Opening stock (stock awal Oktober 2026) sesuai data template */
+const OPENING_STOCK: Record<string, ContainerCounts> = {
+  SITC:       { "20": 925,  "40GP": 18, "40HC": 1045, "40HR": 91,  "45": 39 },
+  CMA:        { "20": 450,  "40GP": 12, "40HC": 520,  "40HR": 45,  "45": 15 },
+  HGL:        { "20": 310,  "40GP": 8,  "40HC": 380,  "40HR": 30,  "45": 10 },
+  INF:        { "20": 85,   "40GP": 2,  "40HC": 95,   "40HR": 8,   "45": 3  },
+  YASUDA:     { "20": 120,  "40GP": 3,  "40HC": 140,  "40HR": 12,  "45": 4  },
+  ASL:        { "20": 280,  "40GP": 6,  "40HC": 340,  "40HR": 25,  "45": 8  },
+  SLA:        { "20": 180,  "40GP": 4,  "40HC": 210,  "40HR": 18,  "45": 5  },
+  "SITC COWIN":{ "20": 95,  "40GP": 2,  "40HC": 110,  "40HR": 10,  "45": 3  },
+  WINFAST:    { "20": 70,   "40GP": 1,  "40HC": 80,   "40HR": 7,   "45": 2  },
+  UFC:        { "20": 55,   "40GP": 1,  "40HC": 65,   "40HR": 5,   "45": 2  },
+  "QINGDAO HLT":{ "20": 40, "40GP": 1,  "40HC": 48,   "40HR": 4,   "45": 1  },
+  BSL:        { "20": 35,   "40GP": 1,  "40HC": 42,   "40HR": 3,   "45": 1  },
+  MAP:        { "20": 30,   "40GP": 0,  "40HC": 36,   "40HR": 3,   "45": 1  },
+  SQIL:       { "20": 25,   "40GP": 0,  "40HC": 30,   "40HR": 2,   "45": 1  },
+  JCCL:       { "20": 20,   "40GP": 0,  "40HC": 24,   "40HR": 2,   "45": 0  },
+  MTSN:       { "20": 18,   "40GP": 0,  "40HC": 22,   "40HR": 2,   "45": 0  },
+  VSB:        { "20": 15,   "40GP": 0,  "40HC": 18,   "40HR": 1,   "45": 0  },
+  HGCL:       { "20": 12,   "40GP": 0,  "40HC": 15,   "40HR": 1,   "45": 0  },
+  WHL:        { "20": 220,  "40GP": 5,  "40HC": 290,  "40HR": 20,  "45": 6  },
+  FCL:        { "20": 65,   "40GP": 1,  "40HC": 78,   "40HR": 6,   "45": 2  },
+  SNG:        { "20": 50,   "40GP": 1,  "40HC": 60,   "40HR": 5,   "45": 1  },
+  ICON:       { "20": 45,   "40GP": 1,  "40HC": 54,   "40HR": 4,   "45": 1  },
+  VAST:       { "20": 38,   "40GP": 1,  "40HC": 46,   "40HR": 4,   "45": 1  },
+  LX:         { "20": 32,   "40GP": 0,  "40HC": 38,   "40HR": 3,   "45": 1  },
+  MUSKAN:     { "20": 28,   "40GP": 0,  "40HC": 34,   "40HR": 3,   "45": 1  },
+  SAFETRANS:  { "20": 24,   "40GP": 0,  "40HC": 29,   "40HR": 2,   "45": 0  },
+  MAXON:      { "20": 20,   "40GP": 0,  "40HC": 24,   "40HR": 2,   "45": 0  },
+  MWN:        { "20": 16,   "40GP": 0,  "40HC": 20,   "40HR": 1,   "45": 0  },
+  CARU:       { "20": 14,   "40GP": 0,  "40HC": 17,   "40HR": 1,   "45": 0  },
+  FDL:        { "20": 12,   "40GP": 0,  "40HC": 14,   "40HR": 1,   "45": 0  },
+  OZTL:       { "20": 10,   "40GP": 0,  "40HC": 12,   "40HR": 1,   "45": 0  },
+  TSLINE:     { "20": 8,    "40GP": 0,  "40HC": 10,   "40HR": 1,   "45": 0  },
+  HKML:       { "20": 7,    "40GP": 0,  "40HC": 8,    "40HR": 1,   "45": 0  },
+  LKA:        { "20": 6,    "40GP": 0,  "40HC": 7,    "40HR": 0,   "45": 0  },
+  SEALEAD:    { "20": 5,    "40GP": 0,  "40HC": 6,    "40HR": 0,   "45": 0  },
+  TCLC:       { "20": 5,    "40GP": 0,  "40HC": 6,    "40HR": 0,   "45": 0  },
+  MHL:        { "20": 4,    "40GP": 0,  "40HC": 5,    "40HR": 0,   "45": 0  },
+  TIL:        { "20": 4,    "40GP": 0,  "40HC": 5,    "40HR": 0,   "45": 0  },
+  CAI:        { "20": 3,    "40GP": 0,  "40HC": 4,    "40HR": 0,   "45": 0  },
+  TGL:        { "20": 3,    "40GP": 0,  "40HC": 4,    "40HR": 0,   "45": 0  },
+  APL:        { "20": 3,    "40GP": 0,  "40HC": 3,    "40HR": 0,   "45": 0  },
+  "KCA-OVP":  { "20": 2,    "40GP": 0,  "40HC": 3,    "40HR": 0,   "45": 0  },
+  KCA:        { "20": 2,    "40GP": 0,  "40HC": 3,    "40HR": 0,   "45": 0  },
+  CULINES:    { "20": 2,    "40GP": 0,  "40HC": 2,    "40HR": 0,   "45": 0  },
+  NOBEL:      { "20": 2,    "40GP": 0,  "40HC": 2,    "40HR": 0,   "45": 0  },
+  SGMW:       { "20": 1,    "40GP": 0,  "40HC": 2,    "40HR": 0,   "45": 0  },
+  EW:         { "20": 1,    "40GP": 0,  "40HC": 1,    "40HR": 0,   "45": 0  },
+};
+
+function makeCounts(c20: number, c40GP: number, c40HC: number, c40HR: number, c45: number): ContainerCounts {
+  return { "20": c20, "40GP": c40GP, "40HC": c40HC, "40HR": c40HR, "45": c45 };
+}
+
+/**
+ * Seed data — semua carrier dari template, 10 hari November 2026.
+ * Data ini muncul langsung saat halaman dibuka (sebelum user upload).
+ * Format: [imp20, imp40, imp45, out20, out40, out45] per hari
+ */
+function generateSeedRecords(): DailyMovementRecord[] {
+  // [imp20, imp40(GP+HC+HR), imp45, out20, out40, out45]
+  const dailyProfile: Record<string, [number, number, number, number, number, number]> = {
+    SITC:         [7, 11, 4,   19,  9, 0],
+    CMA:          [5,  8, 2,   12,  6, 0],
+    HGL:          [3,  5, 1,    8,  4, 0],
+    INF:          [1,  2, 0,    2,  1, 0],
+    YASUDA:       [2,  3, 0,    4,  2, 0],
+    ASL:          [2,  4, 1,    6,  3, 0],
+    SLA:          [1,  2, 0,    3,  1, 0],
+    "SITC COWIN": [1,  2, 0,    2,  1, 0],
+    WINFAST:      [1,  1, 0,    2,  1, 0],
+    UFC:          [1,  1, 0,    1,  1, 0],
+    "QINGDAO HLT":[0,  1, 0,    1,  0, 0],
+    BSL:          [0,  1, 0,    1,  0, 0],
+    MAP:          [0,  1, 0,    1,  0, 0],
+    SQIL:         [0,  1, 0,    0,  1, 0],
+    JCCL:         [0,  1, 0,    0,  1, 0],
+    MTSN:         [0,  0, 0,    0,  0, 0],
+    VSB:          [0,  0, 0,    0,  0, 0],
+    HGCL:         [0,  0, 0,    0,  0, 0],
+    WHL:          [1,  3, 0,    4,  2, 0],
+    FCL:          [0,  1, 0,    1,  0, 0],
+    SNG:          [0,  1, 0,    1,  0, 0],
+    ICON:         [0,  1, 0,    0,  1, 0],
+    VAST:         [0,  1, 0,    0,  1, 0],
+    LX:           [0,  0, 0,    0,  0, 0],
+    MUSKAN:       [0,  0, 0,    0,  0, 0],
+    SAFETRANS:    [0,  0, 0,    0,  0, 0],
+    MAXON:        [0,  0, 0,    0,  0, 0],
+    MWN:          [0,  0, 0,    0,  0, 0],
+    CARU:         [0,  0, 0,    0,  0, 0],
+    FDL:          [0,  0, 0,    0,  0, 0],
+    OZTL:         [0,  0, 0,    0,  0, 0],
+    TSLINE:       [0,  0, 0,    0,  0, 0],
+    HKML:         [0,  0, 0,    0,  0, 0],
+    LKA:          [0,  0, 0,    0,  0, 0],
+    SEALEAD:      [0,  0, 0,    0,  0, 0],
+    TCLC:         [0,  0, 0,    0,  0, 0],
+    MHL:          [0,  0, 0,    0,  0, 0],
+    TIL:          [0,  0, 0,    0,  0, 0],
+    CAI:          [0,  0, 0,    0,  0, 0],
+    TGL:          [0,  0, 0,    0,  0, 0],
+    APL:          [0,  0, 0,    0,  0, 0],
+    "KCA-OVP":    [0,  0, 0,    0,  0, 0],
+    KCA:          [0,  0, 0,    0,  0, 0],
+    CULINES:      [0,  0, 0,    0,  0, 0],
+    NOBEL:        [0,  0, 0,    0,  0, 0],
+    SGMW:         [0,  0, 0,    0,  0, 0],
+    EW:           [0,  0, 0,    0,  0, 0],
+  };
+
+  const records: DailyMovementRecord[] = [];
+
+  for (const [carrier, profile] of Object.entries(dailyProfile)) {
+    const os = OPENING_STOCK[carrier] ?? { ...ZERO_COUNTS };
+    let runningStock = { ...os };
+
+    for (let day = 1; day <= 10; day++) {
+      const date = `2026-11-${String(day).padStart(2, "0")}`;
+      const v = day % 3 === 0 ? 0.5 : 1; // Setiap 3 hari, volume setengah
+
+      const imp20  = Math.round(profile[0] * v);
+      const imp40  = Math.round(profile[1] * v);  // akan dibagi ke 40HC mayoritas
+      const imp45  = Math.round(profile[2] * v);
+      const out20  = Math.round(profile[3] * v);
+      const out40  = Math.round(profile[4] * v);
+      const out45  = Math.round(profile[5] * v);
+
+      const inImport  = makeCounts(imp20, 0, imp40, 0, imp45);
+      const outExport = makeCounts(out20, 0, out40, 0, out45);
+      const outRepo   = makeCounts(Math.round(out20 * 0.3), 0, 0, 0, 0);
+
+      // Update running stock
+      const totalIn20  = imp20;
+      const totalIn40  = imp40;
+      const totalIn45  = imp45;
+      const totalOut20 = out20 + Math.round(out20 * 0.3);
+      const totalOut40 = out40;
+      const totalOut45 = out45;
+
+      runningStock = {
+        "20":   Math.max(0, runningStock["20"]   + totalIn20  - totalOut20),
+        "40GP": Math.max(0, runningStock["40GP"] + 0          - 0),
+        "40HC": Math.max(0, runningStock["40HC"] + totalIn40  - totalOut40),
+        "40HR": Math.max(0, runningStock["40HR"] + 0          - 0),
+        "45":   Math.max(0, runningStock["45"]   + totalIn45  - totalOut45),
+      };
+
+      records.push({
+        id: `${carrier}-${date}`,
+        date,
+        carrier,
+        inImport,
+        inOB:       { ...ZERO_COUNTS },
+        inOnHire:   { ...ZERO_COUNTS },
+        outExport,
+        outRepo,
+        outFreeUse: { ...ZERO_COUNTS },
+        outOffHire: { ...ZERO_COUNTS },
+        stock:      { ...runningStock },
+        openingStock: { ...os },
+      });
+    }
+  }
+
+  return records;
+}
+
+// ══════════════════════════════════════════════════════════════
+// EXCEL EXPORT & TEMPLATE — Format identik dengan template asli
+// (uses exceljs for full styling support)
+// ══════════════════════════════════════════════════════════════
+
+/** Warna header sesuai template Excel asli */
+const COLORS = {
+  headerDarkBlue:  "FF1A3353",
+  inGreen:         "FF92D050",
+  outBlue:         "FF00B0F0",
+  stockGray:       "FFD9D9D9",
+  teuYellow:       "FFFFFF00",
+  totalOrange:     "FFFFC000",
+  dateCol:         "FFBDD7EE",
+  dataEven:        "FFFFFFFF",
+  dataOdd:         "FFEBF3FD",
+};
+
+// ── ExcelJS style helpers ──────────────────────────────────────
+
+type EJFill = ExcelJS.Fill;
+type EJBorder = Partial<ExcelJS.Borders>;
+type EJAlignment = Partial<ExcelJS.Alignment>;
+
+function argbFill(argb: string): EJFill {
+  return { type: "pattern", pattern: "solid", fgColor: { argb } };
+}
+
+const THIN_BORDER: EJBorder = {
+  top:    { style: "thin", color: { argb: "FFBFBFBF" } },
+  bottom: { style: "thin", color: { argb: "FFBFBFBF" } },
+  left:   { style: "thin", color: { argb: "FFBFBFBF" } },
+  right:  { style: "thin", color: { argb: "FFBFBFBF" } },
+};
+
+/** Apply header-style to a cell */
+function styleHeader(
+  cell: ExcelJS.Cell,
+  value: string | number,
+  fillArgb: string,
+  bold = false,
+  hAlign: ExcelJS.Alignment["horizontal"] = "center",
+) {
+  cell.value = value;
+  cell.fill = argbFill(fillArgb);
+  cell.font = { bold, color: { argb: "FF000000" }, size: 10 };
+  cell.alignment = { horizontal: hAlign, vertical: "middle", wrapText: true };
+  cell.border = THIN_BORDER;
+}
+
+/** Apply data-cell style to a cell */
+function styleData(
+  cell: ExcelJS.Cell,
+  value: string | number | Date,
+  fillArgb: string,
+  numFmt?: string,
+) {
+  cell.value = value;
+  cell.fill = argbFill(fillArgb);
+  cell.font = { size: 10 };
+  cell.alignment = { horizontal: "center", vertical: "middle" };
+  cell.border = THIN_BORDER;
+  if (numFmt) cell.numFmt = numFmt;
+}
+
+/**
+ * Bangun worksheet per carrier — identik dengan sheet SITC/CMA/dll di template.
+ * Layout (kolom A..BA):
+ *   A       = DATED
+ *   B-F     = IMP   20'/40'GP/40'HC/40'HR/45'
+ *   G-K     = OB    20'/40'GP/40'HC/40'HR/45'
+ *   L-P     = ON HIRE 20'/40'GP/40'HC/40'HR/45'
+ *   Q       = T.TEUS (IN)
+ *   R       = TOTAL BOX (IN)
+ *   S-W     = EXPORT 20'/40'GP/40'HC/40'HR/45'
+ *   X-AB    = REPO   20'/40'GP/40'HC/40'HR/45'
+ *   AC-AG   = FREEUSE 20'/40'GP/40'HC/40'HR/45'
+ *   AH-AL   = OFFHIRE 20'/40'GP/40'HC/40'HR/45'
+ *   AM      = T.TEUS (OUT)
+ *   AN      = TOTAL BOX (OUT)
+ *   AO      = TOTAL BOX (IN-OUT)
+ *   AP-AT   = STOCK 20'/40'GP/40'HC/40'HR/45'
+ *   AU      = T.TEUS (STOCK)
+ *   AV      = TOTAL BOX (STOCK)
+ *   AW-BA   = OPENING STOCK (20/40GP/40HC/40HR/45) — hidden, untuk referensi
+ */
+function buildCarrierSheet(
+  wb: ExcelJS.Workbook,
+  carrier: string,
+  dataRows: DailyMovementRecord[],
+  openingStock: ContainerCounts,
+  periodLabel: string,
+): void {
+  const ws = wb.addWorksheet(carrier.substring(0, 31));
+
+  // Column widths
+  ws.columns = [
+    { width: 13 },
+    { width: 7 }, { width: 7 }, { width: 7 }, { width: 7 }, { width: 7 }, // IMP
+    { width: 6 }, { width: 6 }, { width: 6 }, { width: 6 }, { width: 6 }, // OB
+    { width: 6 }, { width: 6 }, { width: 6 }, { width: 6 }, { width: 6 }, // ON HIRE
+    { width: 9 }, { width: 13 },
+    { width: 7 }, { width: 7 }, { width: 7 }, { width: 7 }, { width: 7 }, // EXPORT
+    { width: 7 }, { width: 7 }, { width: 7 }, { width: 7 }, { width: 7 }, // REPO
+    { width: 6 }, { width: 6 }, { width: 6 }, { width: 6 }, { width: 6 }, // FREEUSE
+    { width: 6 }, { width: 6 }, { width: 6 }, { width: 6 }, { width: 6 }, // OFFHIRE
+    { width: 9 }, { width: 13 }, { width: 14 },
+    { width: 8 }, { width: 8 }, { width: 8 }, { width: 8 }, { width: 8 }, // STOCK
+    { width: 9 }, { width: 14 },
+    { width: 8 }, { width: 8 }, { width: 8 }, { width: 8 }, { width: 8 }, // OPENING STOCK
+  ];
+  ws.getRow(1).height = 20;
+  ws.getRow(2).height = 10;
+  ws.getRow(3).height = 20;
+  ws.getRow(4).height = 20;
+  ws.getRow(5).height = 20;
+  ws.getRow(6).height = 20;
+  ws.getRow(7).height = 20;
+
+  // Row 1: RECAPITULATION header (A1:BA1)
+  ws.mergeCells(1, 1, 1, 53);
+  styleHeader(ws.getCell(1, 1), "RECAPITULATION  EMPTY", COLORS.headerDarkBlue, true, "left");
+  for (let c = 2; c <= 53; c++) {
+    const cell = ws.getCell(1, c);
+    cell.fill = argbFill(COLORS.headerDarkBlue);
+    cell.border = THIN_BORDER;
+  }
+
+  // Row 2: blank
+
+  // Row 3: Carrier title (A3:BA3)
+  ws.mergeCells(3, 1, 3, 53);
+  styleHeader(ws.getCell(3, 1), `${carrier} PERIODE ${periodLabel}`, COLORS.headerDarkBlue, true, "left");
+  for (let c = 2; c <= 53; c++) {
+    const cell = ws.getCell(3, c);
+    cell.fill = argbFill(COLORS.headerDarkBlue);
+    cell.border = THIN_BORDER;
+  }
+
+  // Row 4: Section headers
+  // A: blank (date col)
+  styleHeader(ws.getCell(4, 1), "", COLORS.dateCol);
+  // IN section B-R (cols 2-18)
+  ws.mergeCells(4, 2, 4, 18);
+  styleHeader(ws.getCell(4, 2), `${carrier}  (IN)`, COLORS.inGreen, true);
+  for (let c = 3; c <= 18; c++) { ws.getCell(4, c).fill = argbFill(COLORS.inGreen); ws.getCell(4, c).border = THIN_BORDER; }
+  // OUT section S-AO (cols 19-41)
+  ws.mergeCells(4, 19, 4, 41);
+  styleHeader(ws.getCell(4, 19), `${carrier}  (OUT)`, COLORS.outBlue, true);
+  for (let c = 20; c <= 41; c++) { ws.getCell(4, c).fill = argbFill(COLORS.outBlue); ws.getCell(4, c).border = THIN_BORDER; }
+  // STOCK section AP-AV (cols 42-48)
+  ws.mergeCells(4, 42, 4, 48);
+  styleHeader(ws.getCell(4, 42), "STOCK", COLORS.stockGray, true);
+  for (let c = 43; c <= 48; c++) { ws.getCell(4, c).fill = argbFill(COLORS.stockGray); ws.getCell(4, c).border = THIN_BORDER; }
+  // Opening stock label AW-BA (cols 49-53) — header "STOCK [PREV MONTH]"
+  ws.mergeCells(4, 49, 4, 53);
+  const prevMonthLabel = `STOCK ${periodLabel.split(" ")[0] ?? "PREV"}`;
+  styleHeader(ws.getCell(4, 49), prevMonthLabel, COLORS.stockGray, true);
+  for (let c = 50; c <= 53; c++) { ws.getCell(4, c).fill = argbFill(COLORS.stockGray); ws.getCell(4, c).border = THIN_BORDER; }
+
+  // Row 5: Movement type sub-headers
+  styleHeader(ws.getCell(5, 1), "", COLORS.dateCol);
+  const row5Groups: { label: string; start: number; span: number; color: string }[] = [
+    { label: "IMP",     start: 2,  span: 5, color: COLORS.inGreen },
+    { label: "OB",      start: 7,  span: 5, color: COLORS.inGreen },
+    { label: "ON HIRE", start: 12, span: 5, color: COLORS.inGreen },
+    { label: "",        start: 17, span: 1, color: COLORS.teuYellow },
+    { label: "",        start: 18, span: 1, color: COLORS.totalOrange },
+    { label: "EXPORT",  start: 19, span: 5, color: COLORS.outBlue },
+    { label: "REPO",    start: 24, span: 5, color: COLORS.outBlue },
+    { label: "FREEUSE", start: 29, span: 5, color: COLORS.outBlue },
+    { label: "OFFHIRE", start: 34, span: 5, color: COLORS.outBlue },
+    { label: "",        start: 39, span: 1, color: COLORS.teuYellow },
+    { label: "",        start: 40, span: 1, color: COLORS.totalOrange },
+    { label: "",        start: 41, span: 1, color: COLORS.totalOrange },
+    { label: "STOCK",   start: 42, span: 5, color: COLORS.stockGray },
+    { label: "",        start: 47, span: 1, color: COLORS.teuYellow },
+    { label: "",        start: 48, span: 1, color: COLORS.totalOrange },
+  ];
+  for (const g of row5Groups) {
+    if (g.span > 1) ws.mergeCells(5, g.start, 5, g.start + g.span - 1);
+    styleHeader(ws.getCell(5, g.start), g.label, g.color, true);
+    for (let i = 1; i < g.span; i++) { ws.getCell(5, g.start + i).fill = argbFill(g.color); ws.getCell(5, g.start + i).border = THIN_BORDER; }
+  }
+  // Opening stock col labels (row 5, cols 49-53)
+  const osColLabels = [20, "40GP", "40HC", "40HR/FR/OT", 45] as (string | number)[];
+  for (let i = 0; i < 5; i++) styleHeader(ws.getCell(5, 49 + i), osColLabels[i], COLORS.stockGray);
+
+  // Row 6: Container type top-labels (20'/40' split across row 6-7)
+  styleHeader(ws.getCell(6, 1), "DATED", COLORS.dateCol, true);
+  const ctypes  = ["20'", "40' ", "", "", "45'"];
+  const inStarts  = [2, 7, 12];
+  const outStarts = [19, 24, 29, 34];
+  for (const s of inStarts)  for (let i = 0; i < 5; i++) styleHeader(ws.getCell(6, s + i), ctypes[i], COLORS.inGreen);
+  ws.mergeCells(6, 17, 7, 17); styleHeader(ws.getCell(6, 17), "T.TEUS",          COLORS.teuYellow, true);
+  ws.mergeCells(6, 18, 7, 18); styleHeader(ws.getCell(6, 18), "TOTAL BOX (IN)",  COLORS.totalOrange, true);
+  for (const s of outStarts) for (let i = 0; i < 5; i++) styleHeader(ws.getCell(6, s + i), ctypes[i], COLORS.outBlue);
+  ws.mergeCells(6, 39, 7, 39); styleHeader(ws.getCell(6, 39), "T.TEUS",             COLORS.teuYellow, true);
+  ws.mergeCells(6, 40, 7, 40); styleHeader(ws.getCell(6, 40), "TOTAL BOX (OUT)",    COLORS.totalOrange, true);
+  ws.mergeCells(6, 41, 7, 41); styleHeader(ws.getCell(6, 41), "TOTAL BOX (IN-OUT)", COLORS.totalOrange, true);
+  for (let i = 0; i < 5; i++) styleHeader(ws.getCell(6, 42 + i), ctypes[i], COLORS.stockGray);
+  ws.mergeCells(6, 47, 7, 47); styleHeader(ws.getCell(6, 47), "T.TEUS",             COLORS.teuYellow, true);
+  ws.mergeCells(6, 48, 7, 48); styleHeader(ws.getCell(6, 48), "TOTAL BOX (STOCK)",  COLORS.totalOrange, true);
+  // Opening stock values in row 6 (cols 49-53) — same as template row 5 col 48-52
+  const osVals = [openingStock["20"], openingStock["40GP"], openingStock["40HC"], openingStock["40HR"], openingStock["45"]];
+  for (let i = 0; i < 5; i++) styleHeader(ws.getCell(6, 49 + i), osVals[i], COLORS.stockGray);
+
+  // Row 7: Container sub-labels GP/HC/HR
+  styleHeader(ws.getCell(7, 1), "", COLORS.dateCol);
+  const ctypes2 = ["", "GP", "HC", "HR/FR/OT", ""];
+  for (const s of inStarts)  for (let i = 0; i < 5; i++) styleHeader(ws.getCell(7, s + i), ctypes2[i], COLORS.inGreen);
+  for (const s of outStarts) for (let i = 0; i < 5; i++) styleHeader(ws.getCell(7, s + i), ctypes2[i], COLORS.outBlue);
+  for (let i = 0; i < 5; i++) styleHeader(ws.getCell(7, 42 + i), ctypes2[i], COLORS.stockGray);
+  for (let i = 0; i < 5; i++) { ws.getCell(7, 49 + i).fill = argbFill(COLORS.stockGray); ws.getCell(7, 49 + i).border = THIN_BORDER; }
+
+  // Helper: compute row values from a record
+  function recToNums(rec: DailyMovementRecord) {
+    const inC = {
+      "20":   rec.inImport["20"]   + rec.inOB["20"]   + rec.inOnHire["20"],
+      "40GP": rec.inImport["40GP"] + rec.inOB["40GP"] + rec.inOnHire["40GP"],
+      "40HC": rec.inImport["40HC"] + rec.inOB["40HC"] + rec.inOnHire["40HC"],
+      "40HR": rec.inImport["40HR"] + rec.inOB["40HR"] + rec.inOnHire["40HR"],
+      "45":   rec.inImport["45"]   + rec.inOB["45"]   + rec.inOnHire["45"],
+    };
+    const outC = {
+      "20":   rec.outExport["20"]   + rec.outRepo["20"]   + rec.outFreeUse["20"]   + rec.outOffHire["20"],
+      "40GP": rec.outExport["40GP"] + rec.outRepo["40GP"] + rec.outFreeUse["40GP"] + rec.outOffHire["40GP"],
+      "40HC": rec.outExport["40HC"] + rec.outRepo["40HC"] + rec.outFreeUse["40HC"] + rec.outOffHire["40HC"],
+      "40HR": rec.outExport["40HR"] + rec.outRepo["40HR"] + rec.outFreeUse["40HR"] + rec.outOffHire["40HR"],
+      "45":   rec.outExport["45"]   + rec.outRepo["45"]   + rec.outFreeUse["45"]   + rec.outOffHire["45"],
+    };
+    const teuIn    = inC["20"]  + (inC["40GP"]  + inC["40HC"]  + inC["40HR"])  * 2 + inC["45"]  * 2;
+    const boxIn    = inC["20"]  + inC["40GP"]   + inC["40HC"]   + inC["40HR"]   + inC["45"];
+    const teuOut   = outC["20"] + (outC["40GP"] + outC["40HC"] + outC["40HR"]) * 2 + outC["45"] * 2;
+    const boxOut   = outC["20"] + outC["40GP"]  + outC["40HC"]  + outC["40HR"]  + outC["45"];
+    const teuStock = rec.stock["20"] + (rec.stock["40GP"] + rec.stock["40HC"] + rec.stock["40HR"]) * 2 + rec.stock["45"] * 2;
+    const boxStock = rec.stock["20"] + rec.stock["40GP"] + rec.stock["40HC"] + rec.stock["40HR"] + rec.stock["45"];
+    return [
+      rec.inImport["20"], rec.inImport["40GP"], rec.inImport["40HC"], rec.inImport["40HR"], rec.inImport["45"],
+      rec.inOB["20"],     rec.inOB["40GP"],     rec.inOB["40HC"],     rec.inOB["40HR"],     rec.inOB["45"],
+      rec.inOnHire["20"], rec.inOnHire["40GP"], rec.inOnHire["40HC"], rec.inOnHire["40HR"], rec.inOnHire["45"],
+      teuIn, boxIn,
+      rec.outExport["20"], rec.outExport["40GP"], rec.outExport["40HC"], rec.outExport["40HR"], rec.outExport["45"],
+      rec.outRepo["20"],   rec.outRepo["40GP"],   rec.outRepo["40HC"],   rec.outRepo["40HR"],   rec.outRepo["45"],
+      rec.outFreeUse["20"],rec.outFreeUse["40GP"],rec.outFreeUse["40HC"],rec.outFreeUse["40HR"],rec.outFreeUse["45"],
+      rec.outOffHire["20"],rec.outOffHire["40GP"],rec.outOffHire["40HC"],rec.outOffHire["40HR"],rec.outOffHire["45"],
+      teuOut, boxOut, boxIn + boxOut,
+      rec.stock["20"], rec.stock["40GP"], rec.stock["40HC"], rec.stock["40HR"], rec.stock["45"],
+      teuStock, boxStock,
+    ]; // 47 numbers → cols 2..48
+  }
+
+  // Data rows starting at row 8
+  const sortedRecs = [...dataRows].sort((a, b) => a.date.localeCompare(b.date));
+  sortedRecs.forEach((rec, ri) => {
+    const rowNum = 8 + ri;
+    const bg = ri % 2 === 0 ? COLORS.dataEven : COLORS.dataOdd;
+    styleData(ws.getCell(rowNum, 1), new Date(rec.date + "T00:00:00"), COLORS.dateCol, "DD-MMM-YY");
+    const nums = recToNums(rec);
+    for (let ci = 0; ci < nums.length; ci++) styleData(ws.getCell(rowNum, 2 + ci), nums[ci], bg);
   });
+
+  // TOTAL MOVEMENT row
+  const totalRowNum = 8 + sortedRecs.length;
+  ws.getRow(totalRowNum).height = 20;
+
+  // Aggregate totals
+  const zero = { "20": 0, "40GP": 0, "40HC": 0, "40HR": 0, "45": 0 };
+  const totRec: DailyMovementRecord = {
+    id: "total", date: "", carrier,
+    inImport:  { ...zero }, inOB:      { ...zero }, inOnHire:  { ...zero },
+    outExport: { ...zero }, outRepo:   { ...zero }, outFreeUse:{ ...zero }, outOffHire:{ ...zero },
+    stock:     { ...zero }, openingStock: { ...zero },
+  };
+  for (const rec of sortedRecs) {
+    for (const k of ["20","40GP","40HC","40HR","45"] as const) {
+      totRec.inImport[k]   += rec.inImport[k];
+      totRec.inOB[k]       += rec.inOB[k];
+      totRec.inOnHire[k]   += rec.inOnHire[k];
+      totRec.outExport[k]  += rec.outExport[k];
+      totRec.outRepo[k]    += rec.outRepo[k];
+      totRec.outFreeUse[k] += rec.outFreeUse[k];
+      totRec.outOffHire[k] += rec.outOffHire[k];
+    }
+  }
+  // Stock for total row = last day stock
+  if (sortedRecs.length > 0) {
+    const last = sortedRecs[sortedRecs.length - 1];
+    for (const k of ["20","40GP","40HC","40HR","45"] as const) totRec.stock[k] = last.stock[k];
+  }
+  const totalLabel = `TOTAL MOVEMENT ${periodLabel.split(" ")[0] ?? ""}`;
+  styleHeader(ws.getCell(totalRowNum, 1), totalLabel, COLORS.totalOrange, true, "left");
+  const totalNums = recToNums(totRec);
+  for (let ci = 0; ci < totalNums.length; ci++) {
+    styleData(ws.getCell(totalRowNum, 2 + ci), totalNums[ci], COLORS.totalOrange);
+  }
+}
+
+/** Build the five monthly movement sections used by the SMRT summary template. */
+function buildSummarySheet(wb: ExcelJS.Workbook, records: DailyMovementRecord[]): void {
+  const summaryCarriers = [
+    "SITC","CMA","HGL","INFINITY","ASL","WINFAST","SLA","UFC","SITC COWIN",
+    "MAP","BSL","QINGDAO","YASUDA","SQIL","JCCL","MTSN","VSB","HGCL","WHL",
+    "FCL","SNG","ICON","VAST","LX PANTOS","SAFETRANS","MUSKAN","MAXON","MWN",
+    "CARU","FDL","OZTL","TSLINE","HMKL","LKA","KCA-OVP","SEALEAD","MOHILL",
+    "CAI","TIL","TGL","NOBEL","KCA","CULINES","SGMW","EW","APL","TCLC",
+  ];
+
+  const carrierAliases: Record<string, string> = {
+    INFINITY: "INF",
+    QINGDAO: "QINGDAO HLT",
+    "LX PANTOS": "LX",
+    HMKL: "HKML",
+    MOHILL: "MHL",
+  };
+  type MovementField =
+    | "inImport" | "inOB" | "inOnHire"
+    | "outExport" | "outRepo" | "outFreeUse" | "outOffHire";
+  const blocks: {
+    inLabel: string;
+    outLabel?: string;
+    inFields?: MovementField[];
+    outFields: MovementField[];
+    carrierWidth: 3 | 6;
+  }[] = [
+    { inLabel: "Lolo In", outLabel: "Lolo Out", inFields: ["inImport"], outFields: ["outExport"], carrierWidth: 6 },
+    { inLabel: "REPO In", outLabel: "REPO Out", inFields: ["inOB"], outFields: ["outRepo"], carrierWidth: 6 },
+    { inLabel: "ONHIRE", outLabel: "OFFHIRE", inFields: ["inOnHire"], outFields: ["outOffHire"], carrierWidth: 6 },
+    { inLabel: "FREE USE", outFields: ["outFreeUse"], carrierWidth: 3 },
+    {
+      inLabel: "TOTAL IN",
+      outLabel: "TOTAL OUT",
+      inFields: ["inImport", "inOB", "inOnHire"],
+      outFields: ["outExport", "outRepo", "outFreeUse", "outOffHire"],
+      carrierWidth: 6,
+    },
+  ];
+
+  const byMonth = new Map<string, DailyMovementRecord[]>();
+  for (const r of records) {
+    const ym = r.date.substring(0, 7);
+    if (!byMonth.has(ym)) byMonth.set(ym, []);
+    byMonth.get(ym)!.push(r);
+  }
+
+  const recordMonths = [...byMonth.keys()].sort();
+  const periods: string[] = [];
+  if (recordMonths.length === 0) {
+    for (let month = 1; month <= 11; month++) periods.push(`2026-${String(month).padStart(2, "0")}`);
+  } else {
+    const firstYear = Number(recordMonths[0].slice(0, 4));
+    const lastYear = Number(recordMonths[recordMonths.length - 1].slice(0, 4));
+    const lastMonth = Number(recordMonths[recordMonths.length - 1].slice(5, 7));
+    for (let year = firstYear; year <= lastYear; year++) {
+      const monthLimit = year === lastYear ? lastMonth : 12;
+      for (let month = 1; month <= monthLimit; month++) {
+        periods.push(`${year}-${String(month).padStart(2, "0")}`);
+      }
+    }
+  }
+
+  const ws = wb.addWorksheet("Summary-movement");
+  ws.getColumn(2).width = 8;  // Year
+  ws.getColumn(3).width = 12; // Month
+  const lastColumn = Math.max(...blocks.map(block => 3 + summaryCarriers.length * block.carrierWidth + (block.carrierWidth === 6 ? 6 : 35)));
+  for (let column = 4; column <= lastColumn; column++) ws.getColumn(column).width = 7;
+  ws.getRow(1).height = 10;
+
+  const sumFields = (source: DailyMovementRecord[], fields: MovementField[]): ContainerCounts => {
+    let total = { ...ZERO_COUNTS };
+    for (const record of source) {
+      for (const field of fields) total = addCounts(total, record[field]);
+    }
+    return total;
+  };
+  const toSummaryCounts = (counts: ContainerCounts): [number, number, number] => [
+    counts["20"],
+    counts["40GP"] + counts["40HC"] + counts["40HR"],
+    counts["45"],
+  ];
+  const totalBox = (counts: ContainerCounts) => calcTotalBox(counts);
+  const totalTeu = (counts: ContainerCounts) => calcTEU(counts);
+
+  let headerRow = 20;
+  const sectionGaps = [2, 2, 1, 2];
+  blocks.forEach((block, blockIndex) => {
+    const dataStartRow = headerRow + 3;
+    const bgHeader = COLORS.headerDarkBlue;
+    const groupWidth = block.carrierWidth;
+    const carrierEndColumn = 3 + summaryCarriers.length * groupWidth;
+    const totalStartColumn = carrierEndColumn + 1;
+
+    ws.mergeCells(headerRow, 2, headerRow, 3);
+    styleHeader(ws.getCell(headerRow, 2), "Period", bgHeader, true);
+    ws.getCell(headerRow, 3).fill = argbFill(bgHeader);
+    ws.getCell(headerRow, 3).border = THIN_BORDER;
+    styleHeader(ws.getCell(headerRow + 1, 2), "Year", bgHeader, true);
+    styleHeader(ws.getCell(headerRow + 1, 3), "Month", bgHeader, true);
+    ws.getRow(headerRow).height = 24;
+    ws.getRow(headerRow + 1).height = 20;
+    ws.getRow(headerRow + 2).height = 20;
+
+    summaryCarriers.forEach((carrier, carrierIndex) => {
+      const startColumn = 4 + carrierIndex * groupWidth;
+      ws.mergeCells(headerRow, startColumn, headerRow, startColumn + groupWidth - 1);
+      styleHeader(ws.getCell(headerRow, startColumn), carrier, bgHeader, true);
+      for (let i = 1; i < groupWidth; i++) {
+        ws.getCell(headerRow, startColumn + i).fill = argbFill(bgHeader);
+        ws.getCell(headerRow, startColumn + i).border = THIN_BORDER;
+      }
+
+      if (block.outLabel) {
+        ws.mergeCells(headerRow + 1, startColumn, headerRow + 1, startColumn + 2);
+        styleHeader(ws.getCell(headerRow + 1, startColumn), block.inLabel, COLORS.inGreen, true);
+        for (let i = 1; i < 3; i++) {
+          ws.getCell(headerRow + 1, startColumn + i).fill = argbFill(COLORS.inGreen);
+          ws.getCell(headerRow + 1, startColumn + i).border = THIN_BORDER;
+        }
+        ws.mergeCells(headerRow + 1, startColumn + 3, headerRow + 1, startColumn + 5);
+        styleHeader(ws.getCell(headerRow + 1, startColumn + 3), block.outLabel, COLORS.outBlue, true);
+        for (let i = 4; i < 6; i++) {
+          ws.getCell(headerRow + 1, startColumn + i).fill = argbFill(COLORS.outBlue);
+          ws.getCell(headerRow + 1, startColumn + i).border = THIN_BORDER;
+        }
+        for (let i = 0; i < 3; i++) {
+          styleHeader(ws.getCell(headerRow + 2, startColumn + i), ["20'", "40'", "45'"][i], COLORS.inGreen);
+          styleHeader(ws.getCell(headerRow + 2, startColumn + i + 3), ["20'", "40'", "45'"][i], COLORS.outBlue);
+        }
+      } else {
+        ws.mergeCells(headerRow + 1, startColumn, headerRow + 1, startColumn + 2);
+        styleHeader(ws.getCell(headerRow + 1, startColumn), block.inLabel, COLORS.outBlue, true);
+        for (let i = 1; i < 3; i++) {
+          ws.getCell(headerRow + 1, startColumn + i).fill = argbFill(COLORS.outBlue);
+          ws.getCell(headerRow + 1, startColumn + i).border = THIN_BORDER;
+        }
+        for (let i = 0; i < 3; i++) {
+          styleHeader(ws.getCell(headerRow + 2, startColumn + i), ["20'", "40'", "45'"][i], COLORS.outBlue);
+        }
+      }
+    });
+
+    if (groupWidth === 6) {
+      ws.mergeCells(headerRow, totalStartColumn, headerRow, totalStartColumn + 2);
+      styleHeader(ws.getCell(headerRow, totalStartColumn), "Total (Box)", COLORS.totalOrange, true);
+      ws.mergeCells(headerRow, totalStartColumn + 3, headerRow, totalStartColumn + 5);
+      styleHeader(ws.getCell(headerRow, totalStartColumn + 3), "Total (TEU)", COLORS.teuYellow, true);
+      for (let i = 1; i < 3; i++) {
+        ws.getCell(headerRow, totalStartColumn + i).fill = argbFill(COLORS.totalOrange);
+        ws.getCell(headerRow, totalStartColumn + i).border = THIN_BORDER;
+        ws.getCell(headerRow, totalStartColumn + 3 + i).fill = argbFill(COLORS.teuYellow);
+        ws.getCell(headerRow, totalStartColumn + 3 + i).border = THIN_BORDER;
+      }
+      for (let i = 0; i < 3; i++) {
+        styleHeader(ws.getCell(headerRow + 1, totalStartColumn + i), ["IN", "OUT", "TOTAL"][i], COLORS.totalOrange, true);
+        styleHeader(ws.getCell(headerRow + 1, totalStartColumn + 3 + i), ["IN", "OUT", "TOTAL"][i], COLORS.teuYellow, true);
+      }
+    } else {
+      styleHeader(ws.getCell(headerRow, totalStartColumn), "Total (Box)", COLORS.totalOrange, true);
+      styleHeader(ws.getCell(headerRow, totalStartColumn + 33), "Total (TEU)", COLORS.teuYellow, true);
+      styleHeader(ws.getCell(headerRow + 1, totalStartColumn), "FREE USE", COLORS.totalOrange, true);
+      styleHeader(ws.getCell(headerRow + 1, totalStartColumn + 33), "FREE USE", COLORS.teuYellow, true);
+      styleHeader(ws.getCell(headerRow + 2, totalStartColumn), "BOX", COLORS.totalOrange);
+      styleHeader(ws.getCell(headerRow + 2, totalStartColumn + 33), "TEU", COLORS.teuYellow);
+    }
+
+    periods.forEach((ym, periodIndex) => {
+      const rowNumber = dataStartRow + periodIndex;
+      const bg = periodIndex % 2 === 0 ? COLORS.dataEven : COLORS.dataOdd;
+      const [yearText, monthText] = ym.split("-");
+      const year = Number(yearText);
+      const month = Number(monthText);
+      styleData(ws.getCell(rowNumber, 2), year, bg);
+      styleData(ws.getCell(rowNumber, 3), new Date(year, month, 0), bg, "DD-MMM-YY");
+
+      const monthRecords = byMonth.get(ym) ?? [];
+      let totalInCounts = { ...ZERO_COUNTS };
+      let totalOutCounts = { ...ZERO_COUNTS };
+
+      summaryCarriers.forEach((displayName, carrierIndex) => {
+        const carrierName = carrierAliases[displayName] ?? displayName;
+        const carrierRecords = monthRecords.filter(record => record.carrier === carrierName);
+        const inCounts = block.inFields ? sumFields(carrierRecords, block.inFields) : { ...ZERO_COUNTS };
+        const outCounts = sumFields(carrierRecords, block.outFields);
+        totalInCounts = addCounts(totalInCounts, inCounts);
+        totalOutCounts = addCounts(totalOutCounts, outCounts);
+        const startColumn = 4 + carrierIndex * groupWidth;
+        const outValues = toSummaryCounts(outCounts);
+
+        if (block.outLabel) {
+          const inValues = toSummaryCounts(inCounts);
+          for (let i = 0; i < 3; i++) {
+            styleData(ws.getCell(rowNumber, startColumn + i), inValues[i], bg);
+            styleData(ws.getCell(rowNumber, startColumn + i + 3), outValues[i], bg);
+          }
+        } else {
+          for (let i = 0; i < 3; i++) styleData(ws.getCell(rowNumber, startColumn + i), outValues[i], bg);
+        }
+      });
+
+      if (groupWidth === 6) {
+        const boxIn = totalBox(totalInCounts);
+        const boxOut = totalBox(totalOutCounts);
+        const teuIn = totalTeu(totalInCounts);
+        const teuOut = totalTeu(totalOutCounts);
+        for (const [offset, value, fill] of [
+          [0, boxIn, COLORS.inGreen],
+          [1, boxOut, COLORS.outBlue],
+          [2, boxIn + boxOut, COLORS.totalOrange],
+          [3, teuIn, COLORS.inGreen],
+          [4, teuOut, COLORS.outBlue],
+          [5, teuIn + teuOut, COLORS.teuYellow],
+        ] as const) {
+          styleData(ws.getCell(rowNumber, totalStartColumn + offset), value, fill);
+        }
+      } else if (groupWidth === 3) {
+        const totalFreeUse = sumFields(monthRecords, block.outFields);
+        styleData(ws.getCell(rowNumber, totalStartColumn), totalBox(totalFreeUse), COLORS.totalOrange);
+        styleData(ws.getCell(rowNumber, totalStartColumn + 33), totalTeu(totalFreeUse), COLORS.teuYellow);
+      }
+    });
+
+    if (blockIndex < sectionGaps.length) {
+      headerRow = dataStartRow + periods.length + sectionGaps[blockIndex];
+    }
+  });
+}
+
+/**
+ * Bangun sheet SUMMARY-Details — SATU BARIS PER CARRIER (bukan per tanggal),
+ * menampilkan total movement bulan ini per carrier.
+ * Identik dengan template: kolom sama dengan carrier sheet, row = per carrier.
+ */
+function buildDetailsSheet(wb: ExcelJS.Workbook, records: DailyMovementRecord[]): void {
+  // Order carrier persis sesuai template SUMMARY-Details
+  const detailsCarriers = [
+    "SITC","CMA","HGL","WINFAST","UFC","INF","YASUDA","ASL","SITC COWIN",
+    "BSL","MAP","QINGDAO HLT","SQIL","SLA","JCCL","MTSN","VSB","HGCL",
+    "WHL","FCL","SNG","ICON","VAST","LX","SAFETRANS","MUSKAN","MAXON",
+    "CARU","FDL","OZTL","TSLINE","HKML","LKA","KCA-OVP","CAI","SEALEAD",
+    "TIL","MHL","TGL","MWN","KCA","CULINES","APL","NOBEL","SGMW","EW","TCLC",
+  ];
+
+  // Determine period label from records
+  const months = [...new Set(records.map(r => r.date.substring(0, 7)))].sort();
+  const latestMonth = months[months.length - 1] ?? "";
+  const [lyr, lmo] = latestMonth.split("-");
+  const moNames = ["JANUARY","FEBRUARY","MARCH","APRIL","MAY","JUNE",
+                   "JULY","AUGUST","SEPTEMBER","OCTOBER","NOVEMBER","DECEMBER"];
+  const moName = lmo ? (moNames[Number(lmo) - 1] ?? "") : "";
+  const periodTitle = `DAILY SUMMARY MOVEMENT ON ${moName} ${lyr ?? ""}`.trim();
+
+  const ws = wb.addWorksheet("SUMMARY-Details");
+  ws.columns = [{ width: 15 }, ...Array(47).fill({ width: 8 })];
+  ws.getRow(1).height = 20;
+  ws.getRow(2).height = 10;
+  ws.getRow(3).height = 20;
+  ws.getRow(4).height = 20;
+  ws.getRow(5).height = 20;
+  ws.getRow(6).height = 20;
+  ws.getRow(7).height = 20;
+
+  // Row 1: RECAPITULATION
+  ws.mergeCells(1, 1, 1, 48);
+  styleHeader(ws.getCell(1, 1), "RECAPITULATION  EMPTY", COLORS.headerDarkBlue, true, "left");
+  for (let c = 2; c <= 48; c++) { ws.getCell(1, c).fill = argbFill(COLORS.headerDarkBlue); ws.getCell(1, c).border = THIN_BORDER; }
+
+  // Row 3: title
+  ws.mergeCells(3, 1, 3, 48);
+  styleHeader(ws.getCell(3, 1), periodTitle, COLORS.headerDarkBlue, true, "left");
+  for (let c = 2; c <= 48; c++) { ws.getCell(3, c).fill = argbFill(COLORS.headerDarkBlue); ws.getCell(3, c).border = THIN_BORDER; }
+
+  // Row 4: (IN) / (OUT) / (STOCK) section headers
+  styleHeader(ws.getCell(4, 1), "", COLORS.dateCol);
+  ws.mergeCells(4, 2, 4, 18);
+  styleHeader(ws.getCell(4, 2), "(IN)", COLORS.inGreen, true);
+  for (let c = 3; c <= 18; c++) { ws.getCell(4, c).fill = argbFill(COLORS.inGreen); ws.getCell(4, c).border = THIN_BORDER; }
+  ws.mergeCells(4, 19, 4, 41);
+  styleHeader(ws.getCell(4, 19), "(OUT)", COLORS.outBlue, true);
+  for (let c = 20; c <= 41; c++) { ws.getCell(4, c).fill = argbFill(COLORS.outBlue); ws.getCell(4, c).border = THIN_BORDER; }
+  ws.mergeCells(4, 42, 4, 48);
+  styleHeader(ws.getCell(4, 42), "  (STOCK)", COLORS.stockGray, true);
+  for (let c = 43; c <= 48; c++) { ws.getCell(4, c).fill = argbFill(COLORS.stockGray); ws.getCell(4, c).border = THIN_BORDER; }
+
+  // Row 5: movement sub-headers
+  styleHeader(ws.getCell(5, 1), "", COLORS.dateCol);
+  const detRow5: { label: string; start: number; span: number; color: string }[] = [
+    { label: "IMPORT",             start: 2,  span: 5, color: COLORS.inGreen },
+    { label: "OB",                 start: 7,  span: 5, color: COLORS.inGreen },
+    { label: "ONHIRE",             start: 12, span: 5, color: COLORS.inGreen },
+    { label: "",                   start: 17, span: 1, color: COLORS.teuYellow },
+    { label: "",                   start: 18, span: 1, color: COLORS.totalOrange },
+    { label: "EXPORT",             start: 19, span: 5, color: COLORS.outBlue },
+    { label: "REPO",               start: 24, span: 5, color: COLORS.outBlue },
+    { label: "FREEUSE",            start: 29, span: 5, color: COLORS.outBlue },
+    { label: "OFFHIRE",            start: 34, span: 5, color: COLORS.outBlue },
+    { label: "",                   start: 39, span: 1, color: COLORS.teuYellow },
+    { label: "",                   start: 40, span: 1, color: COLORS.totalOrange },
+    { label: "",                   start: 41, span: 1, color: COLORS.totalOrange },
+    { label: "STOCK",              start: 42, span: 5, color: COLORS.stockGray },
+    { label: "",                   start: 47, span: 1, color: COLORS.teuYellow },
+    { label: "",                   start: 48, span: 1, color: COLORS.totalOrange },
+  ];
+  for (const g of detRow5) {
+    if (g.span > 1) ws.mergeCells(5, g.start, 5, g.start + g.span - 1);
+    styleHeader(ws.getCell(5, g.start), g.label, g.color, true);
+    for (let i = 1; i < g.span; i++) { ws.getCell(5, g.start + i).fill = argbFill(g.color); ws.getCell(5, g.start + i).border = THIN_BORDER; }
+  }
+
+  // Row 6: container type top labels
+  styleHeader(ws.getCell(6, 1), "DATED", COLORS.dateCol, true);
+  const ctypes  = ["20'", "40'", "", "", "45' "];
+  const detInStarts  = [2, 7, 12];
+  const detOutStarts = [19, 24, 29, 34];
+  for (const s of detInStarts)  for (let i = 0; i < 5; i++) styleHeader(ws.getCell(6, s + i), ctypes[i], COLORS.inGreen);
+  ws.mergeCells(6, 17, 7, 17); styleHeader(ws.getCell(6, 17), "T.TEUS",             COLORS.teuYellow, true);
+  ws.mergeCells(6, 18, 7, 18); styleHeader(ws.getCell(6, 18), "TOTAL BOX (IN)",     COLORS.totalOrange, true);
+  for (const s of detOutStarts) for (let i = 0; i < 5; i++) styleHeader(ws.getCell(6, s + i), ctypes[i], COLORS.outBlue);
+  ws.mergeCells(6, 39, 7, 39); styleHeader(ws.getCell(6, 39), "T.TEUS",             COLORS.teuYellow, true);
+  ws.mergeCells(6, 40, 7, 40); styleHeader(ws.getCell(6, 40), "TOTAL BOX (OUT)",    COLORS.totalOrange, true);
+  ws.mergeCells(6, 41, 7, 41); styleHeader(ws.getCell(6, 41), "TOTAL BOX (IN-OUT)", COLORS.totalOrange, true);
+  for (let i = 0; i < 5; i++) styleHeader(ws.getCell(6, 42 + i), ctypes[i], COLORS.stockGray);
+  ws.mergeCells(6, 47, 7, 47); styleHeader(ws.getCell(6, 47), "T.TEUS",             COLORS.teuYellow, true);
+  ws.mergeCells(6, 48, 7, 48); styleHeader(ws.getCell(6, 48), "TOTAL BOX (STOCK)",  COLORS.totalOrange, true);
+
+  // Row 7: sub-labels GP/HC/HR
+  styleHeader(ws.getCell(7, 1), "", COLORS.dateCol);
+  const ctypes2 = ["", "GP", "HC", "HR/FR/OT", ""];
+  for (const s of detInStarts)  for (let i = 0; i < 5; i++) styleHeader(ws.getCell(7, s + i), ctypes2[i], COLORS.inGreen);
+  for (const s of detOutStarts) for (let i = 0; i < 5; i++) styleHeader(ws.getCell(7, s + i), ctypes2[i], COLORS.outBlue);
+  for (let i = 0; i < 5; i++) styleHeader(ws.getCell(7, 42 + i), ctypes2[i], COLORS.stockGray);
+
+  // Aggregate records per carrier (sum all days)
+  function aggCarrier(carrierName: string): DailyMovementRecord {
+    const zero = { "20": 0, "40GP": 0, "40HC": 0, "40HR": 0, "45": 0 };
+    const agg: DailyMovementRecord = {
+      id: carrierName, date: "", carrier: carrierName,
+      inImport: { ...zero }, inOB: { ...zero }, inOnHire: { ...zero },
+      outExport: { ...zero }, outRepo: { ...zero }, outFreeUse: { ...zero }, outOffHire: { ...zero },
+      stock: { ...zero }, openingStock: { ...zero },
+    };
+    const recs = records.filter(r => r.carrier === carrierName);
+    for (const r of recs) {
+      for (const k of ["20","40GP","40HC","40HR","45"] as const) {
+        agg.inImport[k]   += r.inImport[k];
+        agg.inOB[k]       += r.inOB[k];
+        agg.inOnHire[k]   += r.inOnHire[k];
+        agg.outExport[k]  += r.outExport[k];
+        agg.outRepo[k]    += r.outRepo[k];
+        agg.outFreeUse[k] += r.outFreeUse[k];
+        agg.outOffHire[k] += r.outOffHire[k];
+      }
+    }
+    // Stock = last day's stock for this carrier
+    const sorted = recs.sort((a, b) => b.date.localeCompare(a.date));
+    if (sorted.length > 0) {
+      for (const k of ["20","40GP","40HC","40HR","45"] as const) agg.stock[k] = sorted[0].stock[k];
+    }
+    return agg;
+  }
+
+  function recToNums(rec: DailyMovementRecord): number[] {
+    const inC = {
+      "20":   rec.inImport["20"]   + rec.inOB["20"]   + rec.inOnHire["20"],
+      "40GP": rec.inImport["40GP"] + rec.inOB["40GP"] + rec.inOnHire["40GP"],
+      "40HC": rec.inImport["40HC"] + rec.inOB["40HC"] + rec.inOnHire["40HC"],
+      "40HR": rec.inImport["40HR"] + rec.inOB["40HR"] + rec.inOnHire["40HR"],
+      "45":   rec.inImport["45"]   + rec.inOB["45"]   + rec.inOnHire["45"],
+    };
+    const outC = {
+      "20":   rec.outExport["20"]   + rec.outRepo["20"]   + rec.outFreeUse["20"]   + rec.outOffHire["20"],
+      "40GP": rec.outExport["40GP"] + rec.outRepo["40GP"] + rec.outFreeUse["40GP"] + rec.outOffHire["40GP"],
+      "40HC": rec.outExport["40HC"] + rec.outRepo["40HC"] + rec.outFreeUse["40HC"] + rec.outOffHire["40HC"],
+      "40HR": rec.outExport["40HR"] + rec.outRepo["40HR"] + rec.outFreeUse["40HR"] + rec.outOffHire["40HR"],
+      "45":   rec.outExport["45"]   + rec.outRepo["45"]   + rec.outFreeUse["45"]   + rec.outOffHire["45"],
+    };
+    const teuIn    = inC["20"]  + (inC["40GP"]  + inC["40HC"]  + inC["40HR"])  * 2 + inC["45"]  * 2;
+    const boxIn    = inC["20"]  + inC["40GP"]   + inC["40HC"]   + inC["40HR"]   + inC["45"];
+    const teuOut   = outC["20"] + (outC["40GP"] + outC["40HC"] + outC["40HR"]) * 2 + outC["45"] * 2;
+    const boxOut   = outC["20"] + outC["40GP"]  + outC["40HC"]  + outC["40HR"]  + outC["45"];
+    const teuStock = rec.stock["20"] + (rec.stock["40GP"] + rec.stock["40HC"] + rec.stock["40HR"]) * 2 + rec.stock["45"] * 2;
+    const boxStock = rec.stock["20"] + rec.stock["40GP"] + rec.stock["40HC"] + rec.stock["40HR"] + rec.stock["45"];
+    return [
+      rec.inImport["20"], rec.inImport["40GP"], rec.inImport["40HC"], rec.inImport["40HR"], rec.inImport["45"],
+      rec.inOB["20"],     rec.inOB["40GP"],     rec.inOB["40HC"],     rec.inOB["40HR"],     rec.inOB["45"],
+      rec.inOnHire["20"], rec.inOnHire["40GP"], rec.inOnHire["40HC"], rec.inOnHire["40HR"], rec.inOnHire["45"],
+      teuIn, boxIn,
+      rec.outExport["20"], rec.outExport["40GP"], rec.outExport["40HC"], rec.outExport["40HR"], rec.outExport["45"],
+      rec.outRepo["20"],   rec.outRepo["40GP"],   rec.outRepo["40HC"],   rec.outRepo["40HR"],   rec.outRepo["45"],
+      rec.outFreeUse["20"],rec.outFreeUse["40GP"],rec.outFreeUse["40HC"],rec.outFreeUse["40HR"],rec.outFreeUse["45"],
+      rec.outOffHire["20"],rec.outOffHire["40GP"],rec.outOffHire["40HC"],rec.outOffHire["40HR"],rec.outOffHire["45"],
+      teuOut, boxOut, boxIn + boxOut,
+      rec.stock["20"], rec.stock["40GP"], rec.stock["40HC"], rec.stock["40HR"], rec.stock["45"],
+      teuStock, boxStock,
+    ];
+  }
+
+  // Data rows — one row per carrier
+  detailsCarriers.forEach((carrierName, ri) => {
+    const rowNum = 8 + ri;
+    const bg = ri % 2 === 0 ? COLORS.dataEven : COLORS.dataOdd;
+    const agg = aggCarrier(carrierName);
+    // Col A = carrier name (instead of date)
+    styleData(ws.getCell(rowNum, 1), carrierName, COLORS.dateCol);
+    const nums = recToNums(agg);
+    for (let ci = 0; ci < nums.length; ci++) styleData(ws.getCell(rowNum, 2 + ci), nums[ci], bg);
+  });
+
+  // TOTAL MOVEMENT row
+  const totalRowNum = 8 + detailsCarriers.length;
+  const totalLabel = ` TOTAL MOVEMENT ${moName}`;
+  const totAgg = aggCarrier("__ALL__");
+  // Build a combined total across all carriers
+  for (const c of detailsCarriers) {
+    const a = aggCarrier(c);
+    for (const k of ["20","40GP","40HC","40HR","45"] as const) {
+      totAgg.inImport[k]   += a.inImport[k];
+      totAgg.inOB[k]       += a.inOB[k];
+      totAgg.inOnHire[k]   += a.inOnHire[k];
+      totAgg.outExport[k]  += a.outExport[k];
+      totAgg.outRepo[k]    += a.outRepo[k];
+      totAgg.outFreeUse[k] += a.outFreeUse[k];
+      totAgg.outOffHire[k] += a.outOffHire[k];
+      totAgg.stock[k]      += a.stock[k];
+    }
+  }
+  styleHeader(ws.getCell(totalRowNum, 1), totalLabel, COLORS.totalOrange, true, "left");
+  const totalNums = recToNums(totAgg);
+  for (let ci = 0; ci < totalNums.length; ci++) {
+    styleData(ws.getCell(totalRowNum, 2 + ci), totalNums[ci], COLORS.totalOrange);
+  }
+}
+
+// ── Trigger Excel download via browser anchor ──────────────────
+async function triggerDownload(wb: ExcelJS.Workbook, filename: string): Promise<void> {
+  const buffer = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function getPeriodLabel(records: DailyMovementRecord[]): string {
+  const latestDate = records.reduce((latest, record) => record.date > latest ? record.date : latest, "");
+  const [year, month] = latestDate.split("-");
+  const monthNames = [
+    "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE",
+    "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER",
+  ];
+  return month && year ? `${monthNames[Number(month) - 1]} ${year}` : "NOVEMBER 2026";
+}
+
+function buildCalendarRecords(
+  records: DailyMovementRecord[],
+  carrier: string,
+  period: string,
+  openingStock: ContainerCounts,
+): DailyMovementRecord[] {
+  const [yearText, monthText] = period.split("-");
+  const year = Number(yearText);
+  const month = Number(monthText);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return records;
+
+  const recordsByDate = new Map(records.map(record => [record.date, record]));
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const dailyRecords: DailyMovementRecord[] = [];
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const date = `${yearText}-${monthText}-${String(day).padStart(2, "0")}`;
+    dailyRecords.push(recordsByDate.get(date) ?? {
+      id: `${carrier}-${date}`,
+      date,
+      carrier,
+      inImport: { ...ZERO_COUNTS },
+      inOB: { ...ZERO_COUNTS },
+      inOnHire: { ...ZERO_COUNTS },
+      outExport: { ...ZERO_COUNTS },
+      outRepo: { ...ZERO_COUNTS },
+      outFreeUse: { ...ZERO_COUNTS },
+      outOffHire: { ...ZERO_COUNTS },
+      stock: { ...ZERO_COUNTS },
+      openingStock: { ...openingStock },
+    });
+  }
+
+  return calculateStockRecords(dailyRecords);
+}
+
+async function exportToExcel(
+  rows: TableRow[],
+  records: DailyMovementRecord[],
+  carrierFilter: string,
+  summaryRecords: DailyMovementRecord[] = records,
+): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "SMRT Dashboard";
+  wb.created = new Date();
+
+  const periodLabel = getPeriodLabel(records);
+  const recordsWithStock = calculateStockRecords(records);
+  const period = rows[0]?.date.slice(0, 7) ?? records[0]?.date.slice(0, 7) ?? summaryRecords[0]?.date.slice(0, 7) ?? "";
+  buildSummarySheet(wb, summaryRecords);
+  buildDetailsSheet(wb, recordsWithStock);
+
+  if (carrierFilter === "ALL") {
+    const carriers = [...new Set([...TEMPLATE_CARRIERS, ...recordsWithStock.map(r => r.carrier)])];
+    for (const carrier of carriers) {
+      const carrierRecs = recordsWithStock.filter(r => r.carrier === carrier);
+      const openingStock = carrierRecs[0]?.openingStock
+        ?? summaryRecords.find(r => r.carrier === carrier)?.openingStock
+        ?? ZERO_COUNTS;
+      const dailyRecords = buildCalendarRecords(carrierRecs, carrier, period, openingStock);
+      buildCarrierSheet(wb, carrier, dailyRecords, openingStock, periodLabel);
+    }
+  } else {
+    const carrierRecs = recordsWithStock.filter(r => r.carrier === carrierFilter);
+    const openingStock = carrierRecs[0]?.openingStock
+      ?? summaryRecords.find(r => r.carrier === carrierFilter)?.openingStock
+      ?? ZERO_COUNTS;
+    const dailyRecords = buildCalendarRecords(carrierRecs, carrierFilter, period, openingStock);
+    buildCarrierSheet(wb, carrierFilter, dailyRecords, openingStock, periodLabel);
+  }
+
+  const exportDate = rows[0]?.date ?? "export";
+  const fname = carrierFilter === "ALL"
+    ? `SMRT_Daily_Movement_All_${exportDate}.xlsx`
+    : `SMRT_Daily_Movement_${carrierFilter.replace(/\s/g, "_")}_${exportDate}.xlsx`;
+  await triggerDownload(wb, fname);
+}
+
+// Template carriers sesuai sheet asli
+const TEMPLATE_CARRIERS = [
+  "SITC", "CMA", "HGL", "INF", "YASUDA", "ASL", "SLA",
+  "SITC COWIN", "WINFAST", "UFC", "QINGDAO HLT",
+  "BSL", "MAP", "SQIL", "JCCL", "MTSN", "VSB", "HGCL",
+  "WHL", "FCL", "SNG", "ICON", "VAST", "LX", "MUSKAN",
+  "SAFETRANS", "MAXON", "MWN", "CARU", "FDL", "OZTL",
+  "TSLINE", "HKML", "LKA", "SEALEAD", "TCLC", "MHL",
+  "TIL", "CAI", "TGL", "APL", "KCA-OVP", "KCA",
+  "CULINES", "NOBEL", "SGMW", "EW",
+];
+
+async function downloadTemplate(): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "SMRT Dashboard";
+  wb.created = new Date();
+
+  const blankRecords: DailyMovementRecord[] = [];
+  buildSummarySheet(wb, blankRecords);
+  buildDetailsSheet(wb, blankRecords);
+
+  const openingZero = { "20": 0, "40GP": 0, "40HC": 0, "40HR": 0, "45": 0 };
+  for (const carrier of TEMPLATE_CARRIERS) {
+    const blankDays = buildCalendarRecords([], carrier, "2026-11", openingZero);
+    buildCarrierSheet(wb, carrier, blankDays, openingZero, "NOVEMBER 2026");
+  }
+
+  await triggerDownload(wb, "SMRT_Daily_Movement_Template.xlsx");
+}
+
+// ══════════════════════════════════════════════════════════════
+// EXCEL PARSE
+// ══════════════════════════════════════════════════════════════
+
+/** Parse a per-carrier sheet (like "SITC") from the template Excel */
+function parseCarrierSheet(sheet: XLSX.WorkSheet, carrierName: string): DailyMovementRecord[] {
+  const json: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+  const records: DailyMovementRecord[] = [];
+  const openingValues = Object.values(json[5] ?? {}).slice(48, 53).map(value => Number(value));
+  const opening: ContainerCounts = {
+    "20": Number.isFinite(openingValues[0]) ? openingValues[0] : 0,
+    "40GP": Number.isFinite(openingValues[1]) ? openingValues[1] : 0,
+    "40HC": Number.isFinite(openingValues[2]) ? openingValues[2] : 0,
+    "40HR": Number.isFinite(openingValues[3]) ? openingValues[3] : 0,
+    "45": Number.isFinite(openingValues[4]) ? openingValues[4] : 0,
+  };
+
+  // Data starts at row 7 (index 7) in per-carrier sheets
+  for (let i = 7; i < json.length; i++) {
+    const vals = Object.values(json[i]) as (string | number)[];
+    if (!vals[0] || typeof vals[0] !== "number") continue;
+
+    // Convert Excel date serial to ISO date
+    let dateStr = "";
+    if (typeof vals[0] === "number") {
+      const d = XLSX.SSF.parse_date_code(vals[0]);
+      if (d) {
+        dateStr = `${d.y}-${String(d.m).padStart(2, "0")}-${String(d.d).padStart(2, "0")}`;
+      }
+    }
+    if (!dateStr) continue;
+
+    const rec: DailyMovementRecord = {
+      id: `${carrierName}-${dateStr}`,
+      date: dateStr,
+      carrier: carrierName,
+      // IN movements (indices 1-5, 6-10, 11-15)
+      inImport: makeCounts(
+        Number(vals[1]) || 0, Number(vals[2]) || 0, Number(vals[3]) || 0,
+        Number(vals[4]) || 0, Number(vals[5]) || 0,
+      ),
+      inOB: makeCounts(
+        Number(vals[6]) || 0, Number(vals[7]) || 0, Number(vals[8]) || 0,
+        Number(vals[9]) || 0, Number(vals[10]) || 0,
+      ),
+      inOnHire: makeCounts(
+        Number(vals[11]) || 0, Number(vals[12]) || 0, Number(vals[13]) || 0,
+        Number(vals[14]) || 0, Number(vals[15]) || 0,
+      ),
+      // OUT movements (indices 18-22, 23-27, 28-32, 33-37)
+      outExport: makeCounts(
+        Number(vals[18]) || 0, Number(vals[19]) || 0, Number(vals[20]) || 0,
+        Number(vals[21]) || 0, Number(vals[22]) || 0,
+      ),
+      outRepo: makeCounts(
+        Number(vals[23]) || 0, Number(vals[24]) || 0, Number(vals[25]) || 0,
+        Number(vals[26]) || 0, Number(vals[27]) || 0,
+      ),
+      outFreeUse: makeCounts(
+        Number(vals[28]) || 0, Number(vals[29]) || 0, Number(vals[30]) || 0,
+        Number(vals[31]) || 0, Number(vals[32]) || 0,
+      ),
+      outOffHire: makeCounts(
+        Number(vals[33]) || 0, Number(vals[34]) || 0, Number(vals[35]) || 0,
+        Number(vals[36]) || 0, Number(vals[37]) || 0,
+      ),
+      stock: { ...ZERO_COUNTS },
+      openingStock: { ...opening },
+    };
+
+    records.push(rec);
+  }
+
+  return records;
+}
+
+// ══════════════════════════════════════════════════════════════
+// HTR RAW DATA PARSE
+// ══════════════════════════════════════════════════════════════
+
+// Map HTR Customer Code → Template Carrier Name
+const HTR_CARRIER_MAP: Record<string, string> = {
+  "SIT": "SITC",
+  "CMA CGM": "CMA",
+  "ASL": "ASL",
+  "SNG": "SNG",
+  "LKA": "LKA",
+  "TCLC": "TCLC",
+  "HGL": "HGL",
+  "INF": "INF",
+  "WINFAST": "WINFAST",
+  "SLA": "SLA",
+  "UFC": "UFC",
+  "SITC COWIN": "SITC COWIN",
+  "MAP": "MAP",
+  "BSL": "BSL",
+  "QINGDAO": "QINGDAO HLT",
+  "YASUDA": "YASUDA",
+  "SQIL": "SQIL",
+  "JCCL": "JCCL",
+  "MTSN": "MTSN",
+  "VSB": "VSB",
+  "HGCL": "HGCL",
+  "WHL": "WHL",
+  "FCL": "FCL",
+  "ICON": "ICON",
+  "VAST": "VAST",
+  "LX": "LX",
+  "SAFETRANS": "SAFETRANS",
+  "MUSKAN": "MUSKAN",
+  "MAXON": "MAXON",
+  "CARU": "CARU",
+  "FDL": "FDL",
+  "OZTL": "OZTL",
+  "TSLINE": "TSLINE",
+  "HKML": "HKML",
+  "SEALEAD": "SEALEAD",
+  "MOHILL": "MHL",
+  "CAI": "CAI",
+  "TIL": "TIL",
+  "TGL": "TGL",
+  "NOBEL": "NOBEL",
+  "MWN": "MWN",
+  "KCA": "KCA",
+  "CULINES": "CULINES",
+  "SGMW": "SGMW",
+  "EW": "EW",
+  "APL": "APL",
+};
+
+// Map HTR Size & Type → Template Container Type key
+const HTR_SIZE_MAP: Record<string, "20" | "40GP" | "40HC" | "40HR" | "45"> = {
+  "20GP": "20",
+  "20RF": "20",    // 20' Reefer counts as 20' box
+  "20OT": "20",    // 20' Open Top counts as 20' box
+  "40GP": "40GP",
+  "40HC": "40HC",
+  "40HR": "40HR",
+  "40FR": "40HR",  // 40' Flat Rack → HR/FR/OT
+  "40FH": "40HR",  // 40' Flat Rack → HR/FR/OT
+  "40OT": "40HR",  // 40' Open Top → HR/FR/OT
+  "45HC": "45",
+  "45GP": "45",
+};
+
+// Map HTR ActIn → Movement type
+// IN movements: IMPORT, OB, ONHIRE
+// OUT movements: EXPORT, REPO, FREEUSE, OFFHIRE
+type MovementTarget =
+  | { dir: "in"; field: "inImport" | "inOB" | "inOnHire" }
+  | { dir: "out"; field: "outExport" | "outRepo" | "outFreeUse" | "outOffHire" };
+
+const HTR_ACTIN_MAP: Record<string, MovementTarget> = {
+  "IM": { dir: "in", field: "inImport" },
+  "OB": { dir: "in", field: "inOB" },
+  "ON": { dir: "in", field: "inOnHire" },
+  "ONHIRE": { dir: "in", field: "inOnHire" },
+  "EX": { dir: "out", field: "outExport" },
+  "EXP": { dir: "out", field: "outExport" },
+  "EXPORT": { dir: "out", field: "outExport" },
+  "REPO": { dir: "out", field: "outRepo" },
+  "RE": { dir: "out", field: "outRepo" },
+  "FU": { dir: "out", field: "outFreeUse" },
+  "FREEUSE": { dir: "out", field: "outFreeUse" },
+  "FREE": { dir: "out", field: "outFreeUse" },
+  "OFF": { dir: "out", field: "outOffHire" },
+  "OFFHIRE": { dir: "out", field: "outOffHire" },
+};
+
+/** Parse HTR raw data file (.xls) — reads only Customer Code, Size & Type, ActIn, DtmIn */
+function parseHTRFile(sheet: XLSX.WorkSheet): DailyMovementRecord[] {
+  const json: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+  if (json.length < 2) return [];
+
+  // Verify headers — look for "Customer Code", "Size & Type", "ActIn"
+  const headerRow = Object.values(json[0] ?? {}) as unknown[];
+  let colCustomer = -1, colSize = -1, colActIn = -1, colDtmIn = -1;
+  for (let j = 0; j < headerRow.length; j++) {
+    const h = String(headerRow[j] ?? "").toLowerCase();
+    if (h.includes("customer code")) colCustomer = j;
+    if (h.includes("size") && h.includes("type")) colSize = j;
+    if (h.includes("actin")) colActIn = j;
+    if (h.includes("dtm") && h.includes("in")) colDtmIn = j;
+  }
+  // Fallback to known column indices
+  if (colCustomer < 0) colCustomer = 1;
+  if (colSize < 0) colSize = 3;
+  if (colActIn < 0) colActIn = 16;
+  if (colDtmIn < 0) colDtmIn = 11;
+
+  // Aggregate: Map<"date|carrier", DailyMovementRecord>
+  const aggMap = new Map<string, DailyMovementRecord>();
+
+  for (let i = 1; i < json.length; i++) {
+    const vals = Object.values(json[i]) as (string | number)[];
+    const customerCode = String(vals[colCustomer] ?? "").trim().toUpperCase();
+    const sizeType = String(vals[colSize] ?? "").trim().toUpperCase();
+    const actIn = String(vals[colActIn] ?? "").trim().toUpperCase();
+    const dtmIn = vals[colDtmIn];
+
+    if (!customerCode || !sizeType || !actIn) continue;
+
+    // Convert date
+    let dateStr = "";
+    if (typeof dtmIn === "number") {
+      const d = XLSX.SSF.parse_date_code(dtmIn);
+      if (d) dateStr = `${d.y}-${String(d.m).padStart(2, "0")}-${String(d.d).padStart(2, "0")}`;
+    } else if (typeof dtmIn === "string") {
+      // Try to parse from EirInNo-like format: "I20261106112"
+      const match = dtmIn.match(/(\d{4})(\d{2})(\d{2})/);
+      if (match) dateStr = `${match[1]}-${match[2]}-${match[3]}`;
+    }
+    if (!dateStr) continue;
+
+    // Map values
+    const carrier = HTR_CARRIER_MAP[customerCode] ?? customerCode;
+    const containerType = HTR_SIZE_MAP[sizeType];
+    const movement = HTR_ACTIN_MAP[actIn];
+    if (!containerType || !movement) continue;
+
+    // Get or create aggregated record
+    const key = `${dateStr}|${carrier}`;
+    if (!aggMap.has(key)) {
+      aggMap.set(key, {
+        id: `${carrier}-${dateStr}`,
+        date: dateStr,
+        carrier,
+        inImport: { ...ZERO_COUNTS },
+        inOB: { ...ZERO_COUNTS },
+        inOnHire: { ...ZERO_COUNTS },
+        outExport: { ...ZERO_COUNTS },
+        outRepo: { ...ZERO_COUNTS },
+        outFreeUse: { ...ZERO_COUNTS },
+        outOffHire: { ...ZERO_COUNTS },
+        stock: { ...ZERO_COUNTS },
+        openingStock: { ...ZERO_COUNTS },
+      });
+    }
+
+    // Increment count for this container type + movement
+    const rec = aggMap.get(key)!;
+    rec[movement.field][containerType]++;
+  }
+
+  return [...aggMap.values()];
+}
+
+// ══════════════════════════════════════════════════════════════
+// SUB-COMPONENTS
+// ══════════════════════════════════════════════════════════════
+
+function KPICard({ label, value, sub, trend, icon: Icon }: {
+  label: string;
+  value: string | number;
+  sub?: string;
+  trend?: "up" | "down" | "neutral";
+  icon?: React.ComponentType<{ size?: number; className?: string }>;
+}) {
+  const trendColor = trend === "up" ? "text-green-500" : trend === "down" ? "text-red-500" : "text-gray-400";
+  return (
+    <div className="bg-white rounded-xl border border-gray-200 shadow-sm px-5 py-4">
+      <div className="flex items-start justify-between">
+        <div>
+          <p className="text-xs text-gray-400 mb-2 leading-tight">{label}</p>
+          <p className="text-2xl font-bold text-[#1a3353] leading-tight mb-1">{value}</p>
+          {sub && <p className={`text-xs font-medium flex items-center gap-1 ${trendColor}`}>{sub}</p>}
+        </div>
+        {Icon && (
+          <div className="w-9 h-9 rounded-xl bg-[#f0f4f8] flex items-center justify-center flex-shrink-0">
+            <Icon size={18} className="text-[#1a3353]" />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Render a movement cell group (5 container types) */
+function CountCells({ counts, colorClass }: { counts: ContainerCounts; colorClass: string }) {
+  return (
+    <>
+      {CONTAINER_TYPES.map(ct => (
+        <td key={ct} className={`px-1.5 py-2 text-center text-xs border-l border-gray-100 ${colorClass}`}>
+          {counts[ct] || <span className="text-gray-200">0</span>}
+        </td>
+      ))}
+    </>
+  );
+}
+
+/** Main movement table with grouped headers */
+function MovementTable({ rows }: { rows: TableRow[] }) {
+  // Grand totals
+  const grandTotals = useMemo(() => {
+    if (rows.length === 0) return null;
+    let totalIn = 0, totalOut = 0, totalInOut = 0;
+    let teuIn = 0, teuOut = 0, teuStock = 0;
+    let lastStock = { ...ZERO_COUNTS };
+    for (const r of rows) {
+      totalIn += r.totalBoxIn;
+      totalOut += r.totalBoxOut;
+      totalInOut += r.totalInOut;
+      teuIn += r.teuIn;
+      teuOut += r.teuOut;
+      lastStock = r.stock;
+    }
+    teuStock = calcTEU(lastStock);
+    return { totalIn, totalOut, totalInOut, teuIn, teuOut, teuStock, lastStock, totalBoxStock: calcTotalBox(lastStock) };
+  }, [rows]);
+
+  if (rows.length === 0) {
+    return (
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-12 text-center">
+        <Package size={32} className="text-gray-300 mx-auto mb-3" />
+        <p className="text-sm text-gray-400">No data available. Upload an Excel file to load movement data.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+      <div className="px-5 py-3.5 border-b border-gray-100">
+        <p className="text-sm font-semibold text-[#1a3353]">Daily Movement Report — per Tanggal</p>
+        <p className="text-xs text-gray-400 mt-0.5">IN: IMPORT / OB / ON HIRE · OUT: EXPORT / REPO / FREEUSE / OFFHIRE · Container: 20', 40'GP, 40'HC, 40'HR/FR/OT, 45'</p>
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs border-collapse">
+          {/* ── Header Row 1: Sections ── */}
+          <thead>
+            <tr className="bg-[#1a3353] text-white">
+              <th rowSpan={3} className="px-3 py-3 text-left font-semibold whitespace-nowrap sticky left-0 bg-[#1a3353] z-10" style={{ minWidth: 100 }}>
+                DATED
+              </th>
+              <th colSpan={17} className="px-2 py-1.5 text-center font-semibold border-l border-white/10 bg-green-700/60">
+                (IN)
+              </th>
+              <th colSpan={23} className="px-2 py-1.5 text-center font-semibold border-l border-white/10 bg-blue-700/60">
+                (OUT)
+              </th>
+              <th colSpan={7} className="px-2 py-1.5 text-center font-semibold border-l border-white/10 bg-gray-600/60">
+                (STOCK)
+              </th>
+            </tr>
+            {/* ── Header Row 2: Movement Types ── */}
+            <tr className="bg-[#2d5a8e] text-white text-[10px]">
+              {/* IN: IMPORT */}
+              <th colSpan={5} className="px-1 py-1.5 text-center font-medium border-l border-white/10">{IN_LABELS.IMPORT}</th>
+              <th colSpan={5} className="px-1 py-1.5 text-center font-medium border-l border-white/10">{IN_LABELS.OB}</th>
+              <th colSpan={5} className="px-1 py-1.5 text-center font-medium border-l border-white/10">{IN_LABELS.ONHIRE}</th>
+              <th rowSpan={2} className="px-1 py-1 text-center font-medium border-l border-white/10 whitespace-nowrap">T.TEUS</th>
+              <th rowSpan={2} className="px-1 py-1 text-center font-medium border-l border-white/10 whitespace-nowrap">TOTAL<br/>BOX (IN)</th>
+              {/* OUT: EXPORT */}
+              <th colSpan={5} className="px-1 py-1.5 text-center font-medium border-l border-white/10">{OUT_LABELS.EXPORT}</th>
+              <th colSpan={5} className="px-1 py-1.5 text-center font-medium border-l border-white/10">{OUT_LABELS.REPO}</th>
+              <th colSpan={5} className="px-1 py-1.5 text-center font-medium border-l border-white/10">{OUT_LABELS.FREEUSE}</th>
+              <th colSpan={5} className="px-1 py-1.5 text-center font-medium border-l border-white/10">{OUT_LABELS.OFFHIRE}</th>
+              <th rowSpan={2} className="px-1 py-1 text-center font-medium border-l border-white/10 whitespace-nowrap">T.TEUS</th>
+              <th rowSpan={2} className="px-1 py-1 text-center font-medium border-l border-white/10 whitespace-nowrap">TOTAL<br/>BOX (OUT)</th>
+              <th rowSpan={2} className="px-1 py-1 text-center font-medium border-l border-white/10 whitespace-nowrap">TOTAL<br/>BOX (IN-OUT)</th>
+              {/* STOCK */}
+              <th colSpan={5} className="px-1 py-1.5 text-center font-medium border-l border-white/10">STOCK</th>
+              <th rowSpan={2} className="px-1 py-1 text-center font-medium border-l border-white/10 whitespace-nowrap">T.TEUS</th>
+              <th rowSpan={2} className="px-1 py-1 text-center font-medium border-l border-white/10 whitespace-nowrap">TOTAL<br/>BOX</th>
+            </tr>
+            {/* ── Header Row 3: Container Types ── */}
+            <tr className="bg-[#3a6ba0] text-white/80 text-[9px]">
+              {IN_MOVEMENTS.map(() =>
+                CONTAINER_TYPES.map(ct => (
+                  <th key={ct} className="px-1 py-1 text-center font-normal border-l border-white/10 whitespace-nowrap">
+                    {CONTAINER_LABELS[ct]}
+                  </th>
+                ))
+              )}
+              {OUT_MOVEMENTS.map(() =>
+                CONTAINER_TYPES.map(ct => (
+                  <th key={ct} className="px-1 py-1 text-center font-normal border-l border-white/10 whitespace-nowrap">
+                    {CONTAINER_LABELS[ct]}
+                  </th>
+                ))
+              )}
+              {CONTAINER_TYPES.map(ct => (
+                <th key={ct} className="px-1 py-1 text-center font-normal border-l border-white/10 whitespace-nowrap">
+                  {CONTAINER_LABELS[ct]}
+                </th>
+              ))}
+            </tr>
+          </thead>
+
+          {/* ── Body ── */}
+          <tbody className="divide-y divide-gray-100">
+            {rows.map((r, di) => (
+              <tr
+                key={r.date}
+                className={`${di % 2 === 0 ? "bg-white" : "bg-gray-50/60"} hover:bg-[#f0f4f8] transition-colors`}
+              >
+                {/* DATED */}
+                <td className="px-3 py-2.5 font-medium text-[#1a3353] whitespace-nowrap sticky left-0 bg-inherit z-10 border-r border-gray-200">
+                  {formatDateShort(r.date)}
+                </td>
+                {/* IN: IMPORT */}
+                <CountCells counts={r.inImport} colorClass="text-green-600 font-medium" />
+                {/* IN: OB */}
+                <CountCells counts={r.inOB} colorClass="text-green-500" />
+                {/* IN: ON HIRE */}
+                <CountCells counts={r.inOnHire} colorClass="text-green-400" />
+                {/* IN totals */}
+                <td className="px-1.5 py-2 text-center text-xs border-l border-gray-100 font-bold text-green-700">{r.teuIn || <span className="text-gray-200">0</span>}</td>
+                <td className="px-1.5 py-2 text-center text-xs border-l border-gray-100 font-bold text-green-700 bg-green-50/50">{r.totalBoxIn || <span className="text-gray-200">0</span>}</td>
+                {/* OUT: EXPORT */}
+                <CountCells counts={r.outExport} colorClass="text-blue-600 font-medium" />
+                {/* OUT: REPO */}
+                <CountCells counts={r.outRepo} colorClass="text-blue-500" />
+                {/* OUT: FREEUSE */}
+                <CountCells counts={r.outFreeUse} colorClass="text-blue-400" />
+                {/* OUT: OFFHIRE */}
+                <CountCells counts={r.outOffHire} colorClass="text-blue-300" />
+                {/* OUT totals */}
+                <td className="px-1.5 py-2 text-center text-xs border-l border-gray-100 font-bold text-blue-700">{r.teuOut || <span className="text-gray-200">0</span>}</td>
+                <td className="px-1.5 py-2 text-center text-xs border-l border-gray-100 font-bold text-blue-700 bg-blue-50/50">{r.totalBoxOut || <span className="text-gray-200">0</span>}</td>
+                <td className="px-1.5 py-2 text-center text-xs border-l border-gray-100 font-bold text-[#1a3353]">{r.totalInOut || <span className="text-gray-200">0</span>}</td>
+                {/* STOCK */}
+                <CountCells counts={r.stock} colorClass="text-gray-700 font-medium" />
+                <td className="px-1.5 py-2 text-center text-xs border-l border-gray-100 font-bold text-gray-700">{r.teuStock || <span className="text-gray-200">0</span>}</td>
+                <td className="px-1.5 py-2 text-center text-xs border-l border-gray-100 font-bold text-gray-700 bg-gray-50/50">{r.totalBoxStock || <span className="text-gray-200">0</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+
+          {/* ── Grand Total ── */}
+          {grandTotals && (
+            <tfoot>
+              <tr className="bg-[#1a3353] text-white font-bold text-xs">
+                <td className="px-3 py-3 sticky left-0 bg-[#1a3353] z-10 border-r border-white/20">GRAND TOTAL</td>
+                {/* IN totals */}
+                <td colSpan={15} className="text-center px-1.5 py-3 border-l border-white/20">—</td>
+                <td className="px-1.5 py-3 text-center border-l border-white/20">{grandTotals.teuIn}</td>
+                <td className="px-1.5 py-3 text-center border-l border-white/20">{grandTotals.totalIn}</td>
+                {/* OUT totals */}
+                <td colSpan={20} className="text-center px-1.5 py-3 border-l border-white/20">—</td>
+                <td className="px-1.5 py-3 text-center border-l border-white/20">{grandTotals.teuOut}</td>
+                <td className="px-1.5 py-3 text-center border-l border-white/20">{grandTotals.totalOut}</td>
+                <td className="px-1.5 py-3 text-center border-l border-white/20">{grandTotals.totalInOut}</td>
+                {/* STOCK */}
+                {CONTAINER_TYPES.map(ct => (
+                  <td key={ct} className="px-1.5 py-3 text-center border-l border-white/20">
+                    {grandTotals.lastStock[ct]}
+                  </td>
+                ))}
+                <td className="px-1.5 py-3 text-center border-l border-white/20">{grandTotals.teuStock}</td>
+                <td className="px-1.5 py-3 text-center border-l border-white/20">{grandTotals.totalBoxStock}</td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════
+// MAIN COMPONENT
+// ══════════════════════════════════════════════════════════════
+
+export default function DailyMovementClient() {
+  // Base seed data (data utama) — immutable
+  const [seedRecords] = useState<DailyMovementRecord[]>(generateSeedRecords());
+  // Uploaded data (HTR / template) — accumulates on top of seed
+  const [uploadedRecords, setUploadedRecords] = useState<DailyMovementRecord[]>([]);
+  // Month filter — format "2026-11"
+  const [selectedMonth, setSelectedMonth] = useState<string>("");
+  const [selectedCarrier, setSelectedCarrier] = useState<string>("ALL");
+  const [showUpload, setShowUpload] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadedFileNames, setUploadedFileNames] = useState<string[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Merge seed + uploaded by date|carrier key (uploaded takes precedence)
+  const allRecords = useMemo(() => {
+    const map = new Map<string, DailyMovementRecord>();
+    // Add seed first
+    for (const r of seedRecords) {
+      map.set(`${r.date}|${r.carrier}`, { ...r });
+    }
+    // Overwrite with uploaded data (HTR is source of truth for that date)
+    for (const r of uploadedRecords) {
+      map.set(`${r.date}|${r.carrier}`, { ...r });
+    }
+    return [...map.values()];
+  }, [seedRecords, uploadedRecords]);
+
+  // Available months from all data
+  const availableMonths = useMemo(() => {
+    const months = new Set<string>();
+    for (const r of allRecords) {
+      months.add(r.date.substring(0, 7)); // "2026-11"
+    }
+    return [...months].sort((a, b) => b.localeCompare(a));
+  }, [allRecords]);
+
+  // Auto-select latest month if not set
+  useEffect(() => {
+    if (!selectedMonth && availableMonths.length > 0) {
+      setSelectedMonth(availableMonths[0]);
+    }
+  }, [availableMonths, selectedMonth]);
+
+  // Filter records by selected month
+  const monthRecords = useMemo(() => {
+    if (!selectedMonth) return allRecords;
+    return allRecords.filter(r => r.date.startsWith(selectedMonth));
+  }, [allRecords, selectedMonth]);
+
+  // Build table rows based on selection + month filter
+  const rows = useMemo(() => {
+    return buildTableRows(monthRecords, selectedCarrier === "ALL" ? undefined : selectedCarrier);
+  }, [monthRecords, selectedCarrier]);
+
+  // Get dates and latest date info (within filtered month)
+  const dates = useMemo(() => [...new Set(monthRecords.map(r => r.date))].sort((a, b) => b.localeCompare(a)), [monthRecords]);
+  const latestDate = dates[0] ?? "";
+  const latestRow = rows.find(r => r.date === latestDate);
+
+  // Active carriers in filtered data — only show if they have any movement
+  const activeCarriers = useMemo(() => {
+    const set = new Set(
+      monthRecords
+        .filter(r => {
+          // Only include carrier if it has any in/out activity OR opening stock
+          const hasActivity =
+            r.inImport["20"] || r.inImport["40GP"] || r.inImport["40HC"] || r.inImport["40HR"] || r.inImport["45"] ||
+            r.inOB["20"] || r.inOB["40HC"] ||
+            r.outExport["20"] || r.outExport["40GP"] || r.outExport["40HC"] || r.outExport["40HR"] || r.outExport["45"] ||
+            r.outRepo["20"] || r.outRepo["40GP"] || r.outRepo["40HC"] ||
+            r.openingStock["20"] || r.openingStock["40GP"] || r.openingStock["40HC"] || r.openingStock["40HR"] || r.openingStock["45"];
+          return hasActivity;
+        })
+        .map(r => r.carrier)
+    );
+    return CARRIERS.filter(c => set.has(c));
+  }, [monthRecords]);
+
+  // KPI calculations
+  const kpis = useMemo(() => {
+    if (!latestRow) return { totalIn: 0, totalOut: 0, totalInOut: 0, totalStock: 0 };
+    return {
+      totalIn: latestRow.totalBoxIn,
+      totalOut: latestRow.totalBoxOut,
+      totalInOut: latestRow.totalInOut,
+      totalStock: latestRow.totalBoxStock,
+    };
+  }, [latestRow]);
+
+  // Handle file upload
+  const handleFile = useCallback((file: File) => {
+    if (!file.name.match(/\.(xlsx|xls)$/i)) {
+      setUploadError("Format file tidak didukung. Gunakan .xlsx atau .xls.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const data = new Uint8Array(e.target!.result as ArrayBuffer);
+        const wb = XLSX.read(data, { type: "array", cellDates: false });
+        const newRecords: DailyMovementRecord[] = [];
+
+        // Check if this is HTR raw data (has a "Report" sheet with "Customer Code" header)
+        const firstSheetName = wb.SheetNames[0];
+        const firstSheet = wb.Sheets[firstSheetName];
+        const firstRowData = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: "" })[0] as unknown[] ?? [];
+
+        const isHTRRaw = firstRowData.some((cell: unknown) => {
+          const h = String(cell ?? "").toLowerCase();
+          return h.includes("customer code");
+        });
+
+        if (isHTRRaw) {
+          // HTR raw data format — parse all sheets (usually just one "Report" sheet)
+          for (const sheetName of wb.SheetNames) {
+            const parsed = parseHTRFile(wb.Sheets[sheetName]);
+            if (parsed.length > 0) newRecords.push(...parsed);
+          }
+        } else {
+          // Template format — parse per-carrier sheets
+          for (const sheetName of wb.SheetNames) {
+            if (/summary/i.test(sheetName)) continue;
+            const parsed = parseCarrierSheet(wb.Sheets[sheetName], sheetName);
+            if (parsed.length > 0) newRecords.push(...parsed);
+          }
+        }
+
+        if (newRecords.length === 0) {
+          setUploadError("Tidak ada data yang dapat dibaca. Pastikan file sesuai format HTR atau template SMRT.");
+          return;
+        }
+
+        if (isHTRRaw) {
+          const openingByCarrier = new Map<string, ContainerCounts>();
+          for (const record of seedRecords) {
+            if (!openingByCarrier.has(record.carrier)) openingByCarrier.set(record.carrier, record.openingStock);
+          }
+          for (const record of newRecords) {
+            if (!hasContainerCounts(record.openingStock)) {
+              record.openingStock = { ...(openingByCarrier.get(record.carrier) ?? ZERO_COUNTS) };
+            }
+          }
+        }
+        const uploadedRecordsWithStock = calculateStockRecords(newRecords);
+
+        // Merge uploaded data with existing uploaded records (by date|carrier)
+        setUploadedRecords(prev => {
+          const map = new Map<string, DailyMovementRecord>();
+          for (const r of prev) map.set(`${r.date}|${r.carrier}`, { ...r });
+          for (const r of uploadedRecordsWithStock) map.set(`${r.date}|${r.carrier}`, { ...r });
+          return [...map.values()];
+        });
+
+        // Auto-switch to the month of the uploaded data
+        if (uploadedRecordsWithStock[0]?.date) {
+          const uploadedMonth = uploadedRecordsWithStock[0].date.substring(0, 7);
+          setSelectedMonth(uploadedMonth);
+        }
+
+        setUploadedFileNames(prev => [...prev, file.name]);
+        setUploadError(null);
+        setShowUpload(false);
+      } catch {
+        setUploadError("Gagal membaca file. Pastikan file tidak rusak.");
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  }, [seedRecords]);
+
+  const handleClearUpload = () => {
+    setUploadedRecords([]);
+    setUploadedFileNames([]);
+    setUploadError(null);
+  };
+
+  const handleExport = () => {
+    void exportToExcel(rows, monthRecords, selectedCarrier, allRecords);
+  };
+
+  const carrierLabel = selectedCarrier === "ALL" ? "Summary (All Carriers)" : selectedCarrier;
+
+  // Container type distribution
+  const distribution = useMemo(() => {
+    if (!latestRow) return [];
+    const total = calcTotalBox(latestRow.stock);
+    if (total === 0) return CONTAINER_TYPES.map(ct => ({ type: ct, pct: 0, in: 0, out: 0 }));
+    return CONTAINER_TYPES.map(ct => ({
+      type: ct,
+      pct: Math.round((latestRow.stock[ct] / total) * 100),
+      in: latestRow.inImport[ct] + latestRow.inOB[ct] + latestRow.inOnHire[ct],
+      out: latestRow.outExport[ct] + latestRow.outRepo[ct] + latestRow.outFreeUse[ct] + latestRow.outOffHire[ct],
+    }));
+  }, [latestRow]);
 
   return (
     <div className="h-full overflow-y-auto p-5 md:p-6 space-y-5">
 
-      {/* Date header */}
+      {/* ── Header bar ── */}
       <div className="flex items-center justify-between flex-wrap gap-3">
-        <div>
-          <p className="text-xs text-gray-400">Periode</p>
-          <p className="text-sm font-semibold text-[#1a3353]">{TODAY}</p>
-        </div>
-        <button className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1a3353] hover:bg-[#152a44] text-white text-xs font-medium transition-colors">
-          <Download size={13} /> Export Excel
-        </button>
-      </div>
-
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        {SUMMARY.map((s) => (
-          <div key={s.label} className="bg-white rounded-xl border border-gray-200 shadow-sm px-5 py-4">
-            <p className="text-xs text-gray-400 mb-2 leading-tight">{s.label}</p>
-            <p className="text-2xl font-bold text-[#1a3353] leading-tight mb-1">
-              {s.value > 0 ? `+${s.value}` : s.value}
-            </p>
-            <p className={`text-xs font-medium flex items-center gap-1 ${s.up ? "text-green-500" : "text-red-500"}`}>
-              {s.up ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
-              {s.trend}
-            </p>
-          </div>
-        ))}
-      </div>
-
-      {/* Chart + KPI bars */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Bar chart */}
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
-          <p className="text-sm font-semibold text-[#1a3353] mb-4">Aktivitas Gate per Bulan</p>
-          <div className="flex items-end gap-2 h-36 sm:h-44">
-            {MONTHLY.map((m) => (
-              <div key={m.month} className="flex-1 flex flex-col items-center gap-1">
-                <span className="text-[10px] text-gray-400">{m.gateIn}</span>
-                <div className="w-full flex gap-0.5 items-end" style={{ height: "80%" }}>
-                  <div className="flex-1 rounded-t-sm bg-[#1a3353]"
-                    style={{ height: `${(m.gateIn / maxBar) * 100}%` }} />
-                  <div className="flex-1 rounded-t-sm bg-[#4a7ab5]"
-                    style={{ height: `${(m.gateOut / maxBar) * 100}%` }} />
-                </div>
-                <span className="text-[10px] text-gray-400">{m.month}</span>
-              </div>
-            ))}
-          </div>
-          <div className="flex items-center gap-4 mt-3">
-            <div className="flex items-center gap-1.5 text-xs text-gray-500">
-              <span className="w-3 h-2 rounded-sm bg-[#1a3353] inline-block" /> Gate-In
-            </div>
-            <div className="flex items-center gap-1.5 text-xs text-gray-500">
-              <span className="w-3 h-2 rounded-sm bg-[#4a7ab5] inline-block" /> Gate-Out
-            </div>
-          </div>
-        </div>
-
-        {/* KPI bars */}
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
-          <p className="text-sm font-semibold text-[#1a3353] mb-5">Status Armada</p>
-          <div className="space-y-5">
-            {KPI_BARS.map((kpi) => (
-              <div key={kpi.label}>
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-sm text-gray-600">{kpi.label}</span>
-                  <span className="text-sm font-bold text-[#1a3353]">{kpi.pct}%</span>
-                </div>
-                <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
-                  <div className="h-full rounded-full transition-all"
-                    style={{ width: `${kpi.pct}%`, background: kpi.pct >= 85 ? "#1a3353" : kpi.pct >= 70 ? "#2d5a8e" : "#64748b" }} />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Movement table */}
-      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
-        <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between flex-wrap gap-3">
-          <p className="text-sm font-semibold text-[#1a3353]">Log Pergerakan Hari Ini</p>
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* Status filter */}
-            <div className="flex gap-1">
-              {["all", "gate-in", "gate-out", "waiting", "release"].map((s) => (
-                <button key={s} onClick={() => setFilterStatus(s)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                    filterStatus === s ? "bg-[#1a3353] text-white" : "text-gray-500 hover:bg-gray-100"
-                  }`}>
-                  {s === "all" ? "Semua" : STATUS_STYLE[s as MvtStatus]?.label ?? s}
-                </button>
-              ))}
-            </div>
-            {/* Type filter */}
-            <div className="flex gap-1">
-              {["all", "20GP", "40GP", "40HC", "20RF"].map((t) => (
-                <button key={t} onClick={() => setFilterType(t)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                    filterType === t ? "bg-[#1a3353] text-white" : "text-gray-500 hover:bg-gray-100"
-                  }`}>
-                  {t === "all" ? "Tipe" : t}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-              <tr className="border-b border-gray-100 bg-gray-50">
-                {["Waktu", "No. Kontainer", "Tipe", "Status", "Klien", "Lokasi", "Driver", "No. Segel"].map(h => (
-                  <th key={h} className="text-left px-5 py-3 text-xs font-medium text-gray-400 whitespace-nowrap">{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {filtered.map((m) => {
-                const st = STATUS_STYLE[m.status];
-                return (
-                  <tr key={m.id} className="hover:bg-gray-50 transition-colors">
-                    <td className="px-5 py-3 text-sm font-mono text-gray-500 whitespace-nowrap">{m.time}</td>
-                    <td className="px-5 py-3 text-sm font-medium text-[#2d5a8e] whitespace-nowrap">{m.containerNo}</td>
-                    <td className="px-5 py-3">
-                      <span className="text-xs font-semibold bg-gray-100 text-gray-600 px-2 py-1 rounded">{m.type}</span>
-                    </td>
-                    <td className="px-5 py-3 whitespace-nowrap">
-                      <span className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full ${st.badge}`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
-                        {st.label}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3 text-sm text-gray-600 whitespace-nowrap">{m.client}</td>
-                    <td className="px-5 py-3 text-xs text-gray-500 whitespace-nowrap">{m.location}</td>
-                    <td className="px-5 py-3 text-xs text-gray-500 whitespace-nowrap">{m.driver ?? "—"}</td>
-                    <td className="px-5 py-3 text-xs font-mono text-gray-400 whitespace-nowrap">{m.sealNo ?? "—"}</td>
-                  </tr>
-                );
+        <div className="flex items-center gap-4">
+          {/* Month / Year Picker */}
+          <div>
+            <p className="text-xs text-gray-400 mb-1">Periode</p>
+            <select
+              value={selectedMonth}
+              onChange={e => setSelectedMonth(e.target.value)}
+              className="px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-sm font-semibold text-[#1a3353] cursor-pointer hover:bg-gray-50 transition-colors outline-none focus:border-[#1a3353]"
+            >
+              {availableMonths.map(m => {
+                const [y, mo] = m.split("-");
+                const monthName = new Date(Number(y), Number(mo) - 1).toLocaleDateString("id-ID", { month: "long", year: "numeric" });
+                return <option key={m} value={m}>{monthName}</option>;
               })}
-            </tbody>
-          </table>
+            </select>
+          </div>
+          {/* Latest date info */}
+          <div>
+            <p className="text-xs text-gray-400">Tanggal terbaru</p>
+            <p className="text-sm font-semibold text-[#1a3353]">{latestDate ? formatDate(latestDate) : "—"}</p>
+          </div>
         </div>
-        <div className="px-5 py-3 border-t border-gray-100 bg-gray-50">
-          <p className="text-xs text-gray-400">{filtered.length} dari {MOVEMENTS.length} pergerakan</p>
+        <div className="flex items-center gap-2 flex-wrap">
+          {uploadedFileNames.length > 0 && (
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-green-50 border border-green-200 text-xs text-green-700">
+              <FileSpreadsheet size={12} />
+              <span className="max-w-[140px] truncate">{uploadedFileNames.length} file uploaded</span>
+              <button onClick={handleClearUpload} className="ml-1 hover:text-red-500 transition-colors">
+                <X size={11} />
+              </button>
+            </div>
+          )}
+          <button
+            onClick={() => void downloadTemplate()}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600 text-xs font-medium transition-colors"
+          >
+            <Download size={13} /> Template
+          </button>
+          <button
+            onClick={() => { setShowUpload(o => !o); setUploadError(null); }}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1a3353] hover:bg-[#152a44] text-white text-xs font-medium transition-colors"
+          >
+            <Upload size={13} /> Upload Data
+          </button>
+          <button
+            onClick={handleExport}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#1a3353] text-[#1a3353] hover:bg-[#f0f4f8] text-xs font-medium transition-colors"
+          >
+            <Download size={13} /> Export Excel
+          </button>
         </div>
       </div>
+
+      {/* ── Upload zone (toggled) ── */}
+      {showUpload && (
+        <div className="space-y-2">
+          <div
+            onClick={() => fileInputRef.current?.click()}
+            className="border-2 border-dashed rounded-xl p-6 flex flex-col items-center gap-3 cursor-pointer transition-all border-[#1a3353] bg-[#f0f4f8] hover:bg-gray-50"
+          >
+            <div className="w-12 h-12 rounded-xl bg-white flex items-center justify-center">
+              <FileSpreadsheet size={22} className="text-[#1a3353]" />
+            </div>
+            <div className="text-center">
+              <p className="text-sm font-medium text-[#1a3353]">Upload Daily Movement Data</p>
+              <p className="text-xs text-gray-400 mt-1">Klik untuk pilih file Excel (.xlsx / .xls)</p>
+              <p className="text-[11px] text-gray-300 mt-0.5">HTR raw data atau template SMRT — auto-merge dengan data utama sesuai tanggal</p>
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,.xls"
+              className="hidden"
+              onChange={e => { const f = e.target.files?.[0]; if (f) handleFile(f); e.target.value = ""; }}
+            />
+          </div>
+          {uploadError && (
+            <div className="flex items-start gap-2 px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+              <AlertCircle size={14} className="mt-0.5 flex-shrink-0" />
+              <span>{uploadError}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── Carrier selector ── */}
+      <div className="flex items-center gap-2 flex-wrap">
+        <button
+          onClick={() => setSelectedCarrier("ALL")}
+          className={`px-4 py-2 rounded-lg text-xs font-medium transition-colors ${
+            selectedCarrier === "ALL"
+              ? "bg-[#1a3353] text-white"
+              : "bg-white border border-gray-200 text-gray-600 hover:bg-gray-50"
+          }`}
+        >
+          Summary (All Carriers)
+        </button>
+        <span className="text-gray-300">|</span>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {activeCarriers.map(carrier => (
+            <button
+              key={carrier}
+              onClick={() => setSelectedCarrier(carrier)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                selectedCarrier === carrier
+                  ? "bg-[#1a3353] text-white"
+                  : "bg-white border border-gray-200 text-gray-600 hover:bg-gray-50"
+              }`}
+            >
+              {carrier}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* ── KPI Cards ── */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <KPICard
+          label="Total Box IN"
+          value={kpis.totalIn}
+          sub={latestDate ? formatDateShort(latestDate) : ""}
+          icon={TrendingUp}
+        />
+        <KPICard
+          label="Total Box OUT"
+          value={kpis.totalOut}
+          sub={latestDate ? formatDateShort(latestDate) : ""}
+          icon={TrendingDown}
+        />
+        <KPICard
+          label="Total Box IN-OUT"
+          value={kpis.totalInOut}
+          sub="Total throughput"
+          icon={Package}
+        />
+        <KPICard
+          label="Total Box STOCK"
+          value={kpis.totalStock}
+          sub="Current stock level"
+          icon={Package}
+        />
+      </div>
+
+      {/* ── Main movement table ── */}
+      <MovementTable rows={rows} />
+
+      {/* ── Container type distribution ── */}
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
+        <p className="text-sm font-semibold text-[#1a3353] mb-4">
+          Distribusi Stok per Tipe Kontainer {latestDate ? `(${formatDateShort(latestDate)})` : ""}
+        </p>
+        <div className="space-y-3">
+          {distribution.map(d => (
+            <div key={d.type}>
+              <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-[#1a3353] w-20">{CONTAINER_LABELS[d.type]}</span>
+                  <span className="text-[11px] text-gray-400">In: {d.in} · Out: {d.out}</span>
+                </div>
+                <span className="text-xs font-bold text-[#1a3353]">{d.pct}%</span>
+              </div>
+              <div className="h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all"
+                  style={{ width: `${d.pct}%`, background: "#1a3353" }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
     </div>
   );
 }

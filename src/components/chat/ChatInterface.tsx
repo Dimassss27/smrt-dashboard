@@ -6,11 +6,13 @@ import {
   Send, Paperclip, Bot, ChevronDown, Check,
   Sparkles, StopCircle, Plus, Trash2,
   MessageSquare, Clock, ChevronLeft, ChevronRight,
-  Zap,
+  Zap, X, FileSpreadsheet, FileText, Image as ImageIcon,
 } from "lucide-react";
+import * as XLSX from "xlsx";
 import { useApp } from "@/contexts/AppContext";
 import { AI_MODELS, type AIModel } from "@/lib/ai-models";
 import ChatBubble from "./ChatBubble";
+import type { AttachedFile } from "@/types";
 
 // ── Types ────────────────────────────────────────────────────
 interface ChatSession {
@@ -272,6 +274,68 @@ function HistoryPanel({
   );
 }
 
+// ── File parsing helper ───────────────────────────────────────
+function parseAttachedFile(file: File): Promise<AttachedFile> {
+  return new Promise((resolve, reject) => {
+    const isExcel = /\.(xlsx|xls)$/i.test(file.name);
+    const isCsv   = /\.csv$/i.test(file.name);
+    const isImage = /\.(png|jpg|jpeg|gif|webp)$/i.test(file.name);
+
+    if (isImage) {
+      resolve({
+        name: file.name,
+        type: "other",
+        rows: [],
+        preview: `[Gambar: ${file.name}]`,
+      });
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Gagal membaca file"));
+
+    if (isExcel || isCsv) {
+      reader.onload = (e) => {
+        try {
+          const data = new Uint8Array(e.target!.result as ArrayBuffer);
+          const wb = XLSX.read(data, { type: "array" });
+          const ws = wb.Sheets[wb.SheetNames[0]];
+          const rows = XLSX.utils.sheet_to_json<Record<string, string | number | null>>(ws, { defval: null });
+
+          const previewRows = rows.slice(0, 5);
+          const headers = rows.length > 0 ? Object.keys(rows[0]) : [];
+          const preview = [
+            `File: ${file.name} (${rows.length} baris, ${headers.length} kolom)`,
+            `Kolom: ${headers.join(", ")}`,
+            "",
+            ...previewRows.map((r, i) =>
+              `Baris ${i + 1}: ${headers.map(h => `${h}=${r[h] ?? ""}`).join(" | ")}`
+            ),
+            rows.length > 5 ? `... dan ${rows.length - 5} baris lainnya` : "",
+          ].filter(Boolean).join("\n");
+
+          resolve({ name: file.name, type: isExcel ? "excel" : "csv", rows, preview });
+        } catch {
+          reject(new Error("Gagal memproses file Excel/CSV"));
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    } else {
+      // Plain text / other
+      reader.onload = (e) => {
+        const text = String(e.target!.result ?? "").slice(0, 4000);
+        resolve({
+          name: file.name,
+          type: "other",
+          rows: [],
+          preview: `File: ${file.name}\n\n${text}`,
+        });
+      };
+      reader.readAsText(file);
+    }
+  });
+}
+
 // ── Main ChatInterface ────────────────────────────────────────
 export default function ChatInterface() {
   const { user } = useApp();
@@ -279,6 +343,9 @@ export default function ChatInterface() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
+  const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -328,8 +395,81 @@ export default function ChatInterface() {
     setMessages([]);
     setActiveSessionId(null);
     setInput("");
+    setAttachedFiles([]);
+    setFileError(null);
     if (textareaRef.current) textareaRef.current.style.height = "auto";
   }, [setMessages, setInput]);
+
+  const handleAttachFile = async (file: File) => {
+    setFileError(null);
+    const MAX_MB = 5;
+    if (file.size > MAX_MB * 1024 * 1024) {
+      setFileError(`File terlalu besar (maks ${MAX_MB}MB)`);
+      return;
+    }
+    try {
+      const parsed = await parseAttachedFile(file);
+      setAttachedFiles(prev => [...prev, parsed]);
+    } catch (err) {
+      setFileError(err instanceof Error ? err.message : "Gagal memproses file");
+    }
+  };
+
+  const handleRemoveFile = (idx: number) => {
+    setAttachedFiles(prev => prev.filter((_, i) => i !== idx));
+  };
+
+  /** Build enriched message content including any attached file data */
+  const buildMessageContent = () => {
+    if (attachedFiles.length === 0) return input;
+    const MAX_FILE_CHARS = 20000; // ~20KB cap per message to avoid API payload limits
+    let remaining = MAX_FILE_CHARS;
+    const fileSections = attachedFiles.map(f => {
+      if (f.rows.length > 0) {
+        const headers = Object.keys(f.rows[0]);
+        // Dynamically cap row count based on remaining character budget
+        const rowBudget = Math.max(remaining - 500, 0);
+        const avgRowLen = headers.join(" | ").length + 10;
+        const maxRows = Math.min(20, Math.floor(rowBudget / avgRowLen));
+        const tableRows = f.rows.slice(0, maxRows).map(r =>
+          `| ${headers.map(h => String(r[h] ?? "")).join(" | ")} |`
+        );
+        const table = [
+          `| ${headers.join(" | ")} |`,
+          `| ${headers.map(() => "---").join(" | ")} |`,
+          ...tableRows,
+          f.rows.length > maxRows ? `*(dan ${f.rows.length - maxRows} baris lainnya)*` : "",
+        ].filter(Boolean).join("\n");
+        const section = `\n\n---\n📎 **File terlampir: ${f.name}** (${f.rows.length} baris, menampilkan ${maxRows})\n\n${table}\n---`;
+        remaining = Math.max(remaining - section.length, 0);
+        return section;
+      }
+      const section = `\n\n---\n📎 **File terlampir: ${f.name}**\n\n${f.preview}\n---`;
+      remaining = Math.max(remaining - section.length, 0);
+      return section;
+    });
+    return input + fileSections.join("");
+  };
+
+  const handleSubmitWithFiles = (e: React.FormEvent) => {
+    e.preventDefault();
+    const content = buildMessageContent();
+    if (!content.trim() && attachedFiles.length === 0) return;
+    if (isLoading) return;
+
+    if (attachedFiles.length > 0) {
+      // Inject full content then clear files
+      setInput(content);
+      setAttachedFiles([]);
+      setTimeout(() => {
+        textareaRef.current?.closest("form")?.requestSubmit();
+        setInput("");
+        if (textareaRef.current) textareaRef.current.style.height = "auto";
+      }, 0);
+    } else {
+      handleSubmit(e);
+    }
+  };
 
   const handleSelectSession = (session: ChatSession) => {
     setActiveSessionId(session.id);
@@ -363,7 +503,10 @@ export default function ChatInterface() {
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (input.trim() && !isLoading) handleSubmit(e as unknown as React.FormEvent);
+      const content = buildMessageContent();
+      if ((content.trim() || attachedFiles.length > 0) && !isLoading) {
+        handleSubmitWithFiles(e as unknown as React.FormEvent);
+      }
     }
   };
 
@@ -477,8 +620,43 @@ export default function ChatInterface() {
         {/* ── Input bar ── */}
         <div className={`flex-shrink-0 px-4 pb-4 ${!hasMessages ? "absolute bottom-0 left-0 right-0 md:relative" : ""}`}>
           <div className="max-w-3xl mx-auto">
-            <form onSubmit={handleSubmit}>
+            <form onSubmit={handleSubmitWithFiles}>
               <div className="bg-white border-2 border-gray-200 rounded-2xl shadow-sm focus-within:border-[#1a3353] transition-colors overflow-hidden">
+
+                {/* Attached files preview */}
+                {attachedFiles.length > 0 && (
+                  <div className="px-4 pt-3 flex flex-wrap gap-2">
+                    {attachedFiles.map((f, i) => (
+                      <div key={i} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#f0f4f8] border border-[#d0daea] text-xs text-[#1a3353] max-w-[200px]">
+                        {f.type === "excel" || f.type === "csv"
+                          ? <FileSpreadsheet size={12} className="flex-shrink-0 text-green-600" />
+                          : f.name.match(/\.(png|jpg|jpeg|gif|webp)$/i)
+                          ? <ImageIcon size={12} className="flex-shrink-0 text-blue-500" />
+                          : <FileText size={12} className="flex-shrink-0 text-gray-500" />
+                        }
+                        <span className="truncate">{f.name}</span>
+                        {f.rows.length > 0 && (
+                          <span className="text-gray-400 flex-shrink-0">({f.rows.length})</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFile(i)}
+                          className="ml-0.5 text-gray-400 hover:text-red-500 transition-colors flex-shrink-0"
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* File error */}
+                {fileError && (
+                  <div className="px-4 pt-2">
+                    <p className="text-xs text-red-500">{fileError}</p>
+                  </div>
+                )}
+
                 {/* Textarea */}
                 <div className="flex items-end gap-2 px-4 pt-3 pb-2">
                   <textarea
@@ -487,7 +665,7 @@ export default function ChatInterface() {
                     onChange={handleChange}
                     onKeyDown={handleKeyDown}
                     rows={1}
-                    placeholder={`Tanya ${selectedModel.name}...`}
+                    placeholder={attachedFiles.length > 0 ? "Tambahkan pertanyaan tentang file ini..." : `Tanya ${selectedModel.name}...`}
                     disabled={isLoading}
                     className="flex-1 bg-transparent text-sm text-gray-800 placeholder-gray-400 resize-none outline-none leading-relaxed min-h-[22px]"
                     style={{ maxHeight: "160px" }}
@@ -497,14 +675,27 @@ export default function ChatInterface() {
                 {/* Bottom toolbar */}
                 <div className="flex items-center justify-between px-3 pb-3">
                   <div className="flex items-center gap-1.5">
+                    {/* Real file attach button */}
                     <button
                       type="button"
-                      className="w-8 h-8 rounded-xl hover:bg-gray-100 flex items-center justify-center text-gray-400 hover:text-gray-600 transition-colors"
-                      onClick={() => alert("Fitur lampiran segera hadir!")}
-                      title="Lampirkan file"
+                      className="w-8 h-8 rounded-xl hover:bg-gray-100 flex items-center justify-center text-gray-400 hover:text-[#1a3353] transition-colors"
+                      onClick={() => { setFileError(null); fileInputRef.current?.click(); }}
+                      title="Lampirkan file Excel/CSV"
                     >
                       <Paperclip size={15} />
                     </button>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".xlsx,.xls,.csv,.txt,.pdf,.png,.jpg,.jpeg"
+                      multiple
+                      className="hidden"
+                      onChange={async e => {
+                        const files = Array.from(e.target.files ?? []);
+                        for (const f of files) await handleAttachFile(f);
+                        e.target.value = "";
+                      }}
+                    />
                     <ModelSelector selected={selectedModel} onSelect={handleModelChange} upward />
                   </div>
 
@@ -520,9 +711,9 @@ export default function ChatInterface() {
                     ) : (
                       <button
                         type="submit"
-                        disabled={!input.trim()}
+                        disabled={!input.trim() && attachedFiles.length === 0}
                         className={`w-8 h-8 rounded-xl flex items-center justify-center transition-all
-                          ${input.trim()
+                          ${(input.trim() || attachedFiles.length > 0)
                             ? "bg-[#1a3353] hover:bg-[#152a44] text-white shadow-sm"
                             : "bg-gray-100 text-gray-300 cursor-not-allowed"
                           }`}
@@ -536,7 +727,8 @@ export default function ChatInterface() {
             </form>
             <p className="hidden sm:block text-center text-[10px] text-gray-300 mt-2">
               <kbd className="bg-gray-100 border border-gray-200 px-1 rounded">Enter</kbd> kirim ·{" "}
-              <kbd className="bg-gray-100 border border-gray-200 px-1 rounded">Shift+Enter</kbd> baris baru
+              <kbd className="bg-gray-100 border border-gray-200 px-1 rounded">Shift+Enter</kbd> baris baru ·{" "}
+              <Paperclip size={9} className="inline" /> Excel/CSV otomatis dianalisis AI
             </p>
           </div>
         </div>

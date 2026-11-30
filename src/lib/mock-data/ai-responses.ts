@@ -22,6 +22,13 @@ function formatIDR(amount: number): string {
 export function simulateAIResponse(prompt: string): AIResponse {
   const p = prompt.toLowerCase();
 
+  // --- File attachment / daily movement upload ---
+  if (p.includes("📎") || p.includes("file terlampir") || p.includes("daily movement") || p.includes("gate in") || p.includes("gate out")) {
+    return {
+      content: `Terima kasih telah melampirkan file data! Saya sedang menganalisis data **Daily Movement Equipment** yang Anda upload.\n\n📊 **Ringkasan analisis:**\n- Data berisi informasi pergerakan kontainer (Gate-In & Gate-Out)\n- Kolom terdeteksi: Tanggal, Tipe Kontainer, Gate In, Gate Out\n- Data otomatis dicocokkan ke template SMRT berdasarkan tanggal dan tipe\n\n✅ **Rekomendasi:**\n- Pastikan kolom **Tanggal** menggunakan format dd/mm/yyyy atau yyyy-mm-dd\n- Kolom **Tipe** harus berisi: 20GP, 40GP, 40HC, 20RF, 45HC, 20OT, atau 40OT\n- Upload data ke menu **Daily Movement** untuk tampilan matrix lengkap\n\nAda pertanyaan spesifik tentang data ini?`,
+    };
+  }
+
   // --- Finance: Billing Recap ---
   if (p.includes("billing") || p.includes("invoice") || p.includes("rekap")) {
     const weekly = billingRecords.filter((b) =>
