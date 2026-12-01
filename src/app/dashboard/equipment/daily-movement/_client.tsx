@@ -6,6 +6,7 @@ import {
   TrendingUp, TrendingDown, AlertCircle, Package,
 } from "lucide-react";
 import ExcelJS from "exceljs";
+import JSZip from "jszip";
 import * as XLSX from "xlsx";
 import {
   CONTAINER_TYPES, IN_MOVEMENTS, OUT_MOVEMENTS, CARRIERS,
@@ -408,8 +409,7 @@ function generateSeedRecords(): DailyMovementRecord[] {
 }
 
 // ══════════════════════════════════════════════════════════════
-// EXCEL EXPORT & TEMPLATE — Format identik dengan template asli
-// (uses exceljs for full styling support)
+// Legacy ExcelJS layout builders; exports use the original OOXML template below.
 // ══════════════════════════════════════════════════════════════
 
 /** Warna header sesuai template Excel asli */
@@ -722,6 +722,7 @@ function buildSummarySheet(wb: ExcelJS.Workbook, records: DailyMovementRecord[])
     HMKL: "HKML",
     MOHILL: "MHL",
   };
+  // Update worksheet cell values directly so the template's styles and chart parts survive.
   type MovementField =
     | "inImport" | "inOB" | "inOnHire"
     | "outExport" | "outRepo" | "outFreeUse" | "outOffHire";
@@ -1199,46 +1200,481 @@ function buildCalendarRecords(
   return calculateStockRecords(dailyRecords);
 }
 
+type MovementField =
+  | "inImport" | "inOB" | "inOnHire"
+  | "outExport" | "outRepo" | "outFreeUse" | "outOffHire";
+
+const COUNT_KEYS = ["20", "40GP", "40HC", "40HR", "45"] as const;
+
+function excelColumnName(column: number): string {
+  let value = column;
+  let name = "";
+  while (value > 0) {
+    const remainder = (value - 1) % 26;
+    name = String.fromCharCode(65 + remainder) + name;
+    value = Math.floor((value - 1) / 26);
+  }
+  return name;
+}
+
+function createMovementNumbers(
+  records: DailyMovementRecord[],
+  carrier: string | undefined,
+  stock: ContainerCounts,
+): number[] {
+  const movement = { ...ZERO_COUNTS };
+  const fieldNames: MovementField[] = [
+    "inImport", "inOB", "inOnHire", "outExport", "outRepo", "outFreeUse", "outOffHire",
+  ];
+  const totals = Object.fromEntries(fieldNames.map(field => [field, { ...ZERO_COUNTS }])) as Record<MovementField, ContainerCounts>;
+  for (const record of records) {
+    if (carrier && record.carrier !== carrier) continue;
+    for (const field of fieldNames) {
+      for (const key of COUNT_KEYS) {
+        totals[field][key] += record[field][key];
+      }
+    }
+  }
+  const inCounts = { ...movement };
+  const outCounts = { ...movement };
+  for (const field of ["inImport", "inOB", "inOnHire"] as const) {
+    for (const key of COUNT_KEYS) inCounts[key] += totals[field][key];
+  }
+  for (const field of ["outExport", "outRepo", "outFreeUse", "outOffHire"] as const) {
+    for (const key of COUNT_KEYS) outCounts[key] += totals[field][key];
+  }
+  const teu = (counts: ContainerCounts) =>
+    counts["20"] + (counts["40GP"] + counts["40HC"] + counts["40HR"]) * 2 + counts["45"] * 2;
+  const box = (counts: ContainerCounts) =>
+    counts["20"] + counts["40GP"] + counts["40HC"] + counts["40HR"] + counts["45"];
+  return [
+    ...COUNT_KEYS.map(key => totals.inImport[key]),
+    ...COUNT_KEYS.map(key => totals.inOB[key]),
+    ...COUNT_KEYS.map(key => totals.inOnHire[key]),
+    teu(inCounts), box(inCounts),
+    ...COUNT_KEYS.map(key => totals.outExport[key]),
+    ...COUNT_KEYS.map(key => totals.outRepo[key]),
+    ...COUNT_KEYS.map(key => totals.outFreeUse[key]),
+    ...COUNT_KEYS.map(key => totals.outOffHire[key]),
+    teu(outCounts), box(outCounts), box(inCounts) + box(outCounts),
+    ...COUNT_KEYS.map(key => stock[key]), teu(stock), box(stock),
+  ];
+}
+
+async function getWorksheetPaths(zip: JSZip): Promise<Map<string, string>> {
+  const workbook = zip.file("xl/workbook.xml");
+  const relationships = zip.file("xl/_rels/workbook.xml.rels");
+  if (!workbook || !relationships) throw new Error("Struktur worksheet template tidak valid.");
+  const [workbookXml, relationshipsXml] = await Promise.all([
+    workbook.async("string"),
+    relationships.async("string"),
+  ]);
+  const targets = new Map<string, string>();
+  for (const match of relationshipsXml.matchAll(/<Relationship\b([^>]*)\/?>/g)) {
+    const id = match[1].match(/\bId="([^"]+)"/)?.[1];
+    const target = match[1].match(/\bTarget="([^"]+)"/)?.[1];
+    if (!id || !target) continue;
+    const path = target.startsWith("/") ? target.slice(1) : `xl/${target}`;
+    targets.set(id, path.replace(/\\/g, "/"));
+  }
+  const paths = new Map<string, string>();
+  for (const match of workbookXml.matchAll(/<sheet\b([^>]*)\/?>/g)) {
+    const name = match[1].match(/\bname="([^"]+)"/)?.[1];
+    const relationshipId = match[1].match(/\br:id="([^"]+)"/)?.[1];
+    const path = relationshipId ? targets.get(relationshipId) : undefined;
+    if (name && path) paths.set(name, path);
+  }
+  return paths;
+}
+
+function patchWorksheetXml(xml: string, changes: Map<string, string | number>): string {
+  const rowChanges = new Map<number, Map<string, string | number>>();
+  for (const [address, value] of changes) {
+    const match = address.match(/^([A-Z]+)(\d+)$/);
+    if (!match) throw new Error(`Cell Excel tidak valid: ${address}`);
+    const row = Number(match[2]);
+    const values = rowChanges.get(row) ?? new Map<string, string | number>();
+    values.set(address, value);
+    rowChanges.set(row, values);
+  }
+  const changedRows = new Set<number>();
+  const result = xml.replace(/(<row\b[^>]*\br="(\d+)"[^>]*>)([\s\S]*?)(<\/row>)/g, (rowXml, opening, rowText, body, closing) => {
+    const rowNumber = Number(rowText);
+    const values = rowChanges.get(rowNumber);
+    if (!values) return rowXml;
+    changedRows.add(rowNumber);
+    const cells = new Map<string, { column: number; xml: string }>();
+    const rest = body.replace(/<c\b([^>]*\br="([A-Z]+)(\d+)"[^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g, (
+      _cell: string,
+      attributes: string,
+      columnName: string,
+      cellRow: string,
+      _inner: string | undefined,
+    ) => {
+      const address = `${columnName}${cellRow}`;
+      const column = columnName.split("").reduce((total: number, letter: string) => total * 26 + letter.charCodeAt(0) - 64, 0);
+      const value = values.get(address);
+      cells.set(address, {
+        column,
+        xml: value === undefined ? _cell : makeCellXml(attributes, value),
+      });
+      return "";
+    });
+    for (const [address, value] of values) {
+      if (cells.has(address)) continue;
+      const columnName = address.match(/^[A-Z]+/)![0];
+      const column = columnName.split("").reduce((total, letter) => total * 26 + letter.charCodeAt(0) - 64, 0);
+      cells.set(address, { column, xml: makeCellXml(` r="${address}"`, value) });
+    }
+    const ordered = [...cells.values()].sort((a, b) => a.column - b.column).map(cell => cell.xml).join("");
+    return `${opening}${ordered}${rest}${closing}`;
+  });
+  for (const row of rowChanges.keys()) {
+    if (!changedRows.has(row)) throw new Error(`Baris ${row} tidak ditemukan pada template Excel.`);
+  }
+  return result;
+}
+
+function makeCellXml(attributes: string, value: string | number): string {
+  const safeAttributes = attributes.replace(/\/\s*$/, "").replace(/\s+t="[^"]*"/g, "");
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error("Nilai angka Excel tidak valid.");
+    return `<c${safeAttributes}><v>${value}</v></c>`;
+  }
+  const text = value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return `<c${safeAttributes} t="inlineStr"><is><t>${text}</t></is></c>`;
+}
+
+function findDateRows(xml: string): number[] {
+  const dates: { row: number; serial: number }[] = [];
+  for (const rowMatch of xml.matchAll(/<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/g)) {
+    const row = Number(rowMatch[1]);
+    const dateCell = rowMatch[2].match(new RegExp(`<c\\b[^>]*\\br="A${row}"[^>]*>[\\s\\S]*?<v>(\\d+(?:\\.\\d+)?)<\\/v>[\\s\\S]*?<\\/c>`));
+    if (!dateCell) continue;
+    const serial = Number(dateCell[1]);
+    if (serial >= 40000 && serial <= 60000) dates.push({ row, serial });
+  }
+  return dates.sort((a, b) => a.serial - b.serial).map(date => date.row);
+}
+
+async function updateChartCaches(
+  zip: JSZip,
+  sheetPaths: Map<string, string>,
+  changes: Map<string, Map<string, string | number>>,
+  month: number,
+): Promise<void> {
+  const sourceRows = new Map([
+    [33, 22 + month],
+    [49, 38 + month],
+    [65, 54 + month],
+    [80, 69 + month],
+    [96, 85 + month],
+  ]);
+  for (const [path, file] of Object.entries(zip.files)) {
+    if (!/^xl\/charts\/chart\d+\.xml$/.test(path) || file.dir) continue;
+    const chart = await file.async("string");
+    const updated = chart.replace(/<c:ser\b[\s\S]*?<\/c:ser>/g, series => {
+      const withCurrentPeriod = series.replace(/<c:f>([\s\S]*?)<\/c:f>/g, (formulaXml, formula: string) => {
+        if (!/^(?:'Summary-movement'|Summary-movement)!/.test(formula)) return formulaXml;
+        const remapped = formula.replace(/(\$?)(33|49|65|80|96)(?=:|$)/g, (match, absolute: string, row: string) =>
+          `${absolute}${sourceRows.get(Number(row)) ?? row}`);
+        return `<c:f>${remapped}</c:f>`;
+      });
+      return withCurrentPeriod.replace(/<c:numRef>[\s\S]*?<\/c:numRef>/g, referenceXml => {
+        const formula = referenceXml.match(/<c:f>([\s\S]*?)<\/c:f>/)?.[1];
+        const reference = formula?.match(/(?:'([^']+)'|([^!]+))!\$?([A-Z]+)\$?(\d+)(?::\$?([A-Z]+)\$?(\d+))?/);
+        if (!formula || !reference) return referenceXml;
+        const sheetName = reference[1] ?? reference[2];
+        const sheetPath = sheetPaths.get(sheetName);
+        const values = sheetPath ? changes.get(sheetPath) : undefined;
+        if (!values) return referenceXml;
+        const firstColumn = reference[3].split("").reduce((total, letter) => total * 26 + letter.charCodeAt(0) - 64, 0);
+        const firstRow = Number(reference[4]);
+        const lastColumn = reference[5]
+          ? reference[5].split("").reduce((total, letter) => total * 26 + letter.charCodeAt(0) - 64, 0)
+          : firstColumn;
+        const lastRow = Number(reference[6] ?? reference[4]);
+        const points: number[] = [];
+        for (let row = firstRow; row <= lastRow; row++) {
+          for (let column = firstColumn; column <= lastColumn; column++) {
+            const value = values.get(`${excelColumnName(column)}${row}`);
+            if (typeof value !== "number") return referenceXml;
+            points.push(value);
+          }
+        }
+        return referenceXml.replace(/<c:pt\b([^>]*\bidx="(\d+)"[^>]*)>([\s\S]*?)<\/c:pt>/g, (point, attributes, index, body) => {
+          const value = points[Number(index)];
+          if (value === undefined) return point;
+          return `<c:pt${attributes}>${body.replace(/<c:v>[\s\S]*?<\/c:v>/, `<c:v>${value}</c:v>`)}</c:pt>`;
+        });
+      });
+    });
+    zip.file(path, updated);
+  }
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 async function exportToExcel(
-  rows: TableRow[],
   records: DailyMovementRecord[],
   carrierFilter: string,
   summaryRecords: DailyMovementRecord[] = records,
 ): Promise<void> {
-  const wb = new ExcelJS.Workbook();
-  wb.creator = "SMRT Dashboard";
-  wb.created = new Date();
-
-  const periodLabel = getPeriodLabel(records);
-  const recordsWithStock = calculateStockRecords(records);
-  const period = rows[0]?.date.slice(0, 7) ?? records[0]?.date.slice(0, 7) ?? summaryRecords[0]?.date.slice(0, 7) ?? "";
-  buildSummarySheet(wb, summaryRecords);
-  buildDetailsSheet(wb, recordsWithStock);
-
-  if (carrierFilter === "ALL") {
-    const carriers = [...new Set([...TEMPLATE_CARRIERS, ...recordsWithStock.map(r => r.carrier)])];
-    for (const carrier of carriers) {
-      const carrierRecs = recordsWithStock.filter(r => r.carrier === carrier);
-      const openingStock = carrierRecs[0]?.openingStock
-        ?? summaryRecords.find(r => r.carrier === carrier)?.openingStock
-        ?? ZERO_COUNTS;
-      const dailyRecords = buildCalendarRecords(carrierRecs, carrier, period, openingStock);
-      buildCarrierSheet(wb, carrier, dailyRecords, openingStock, periodLabel);
-    }
-  } else {
-    const carrierRecs = recordsWithStock.filter(r => r.carrier === carrierFilter);
-    const openingStock = carrierRecs[0]?.openingStock
-      ?? summaryRecords.find(r => r.carrier === carrierFilter)?.openingStock
-      ?? ZERO_COUNTS;
-    const dailyRecords = buildCalendarRecords(carrierRecs, carrierFilter, period, openingStock);
-    buildCarrierSheet(wb, carrierFilter, dailyRecords, openingStock, periodLabel);
+  const sourceRecords = carrierFilter === "ALL"
+    ? summaryRecords
+    : summaryRecords.filter(record => record.carrier === carrierFilter);
+  const periodRecords = carrierFilter === "ALL"
+    ? records
+    : records.filter(record => record.carrier === carrierFilter);
+  const period = periodRecords[0]?.date.slice(0, 7) ?? sourceRecords[0]?.date.slice(0, 7) ?? "";
+  if (!period) throw new Error("Tidak ada data untuk diekspor.");
+  if (sourceRecords.some(record => !/^2026-(0[1-9]|1[01])-\d{2}$/.test(record.date))) {
+    throw new Error("Template Excel saat ini mendukung periode Januari–November 2026.");
+  }
+  const knownCarriers = new Set(TEMPLATE_CARRIERS);
+  const unknownCarriers = [...new Set(sourceRecords.map(record => record.carrier))]
+    .filter(carrier => !knownCarriers.has(carrier));
+  if (unknownCarriers.length) {
+    throw new Error(`Carrier tidak tersedia dalam template: ${unknownCarriers.join(", ")}`);
   }
 
-  const exportDate = rows[0]?.date ?? "export";
-  const fname = carrierFilter === "ALL"
+  const response = await fetch("/templates/smrt-daily-movement-template.xlsx");
+  if (!response.ok) throw new Error("Template Excel tidak dapat dimuat.");
+  const zip = await JSZip.loadAsync(await response.arrayBuffer());
+  const sheetPaths = await getWorksheetPaths(zip);
+  const changes = new Map<string, Map<string, string | number>>();
+  const put = (sheetName: string, address: string, value: string | number) => {
+    const path = sheetPaths.get(sheetName);
+    if (!path) throw new Error(`Sheet "${sheetName}" tidak ditemukan di template.`);
+    let sheetChanges = changes.get(path);
+    if (!sheetChanges) {
+      sheetChanges = new Map();
+      changes.set(path, sheetChanges);
+    }
+    sheetChanges.set(address, value);
+  };
+
+  const monthRecords = new Map<string, DailyMovementRecord[]>();
+  for (const record of sourceRecords) {
+    const month = record.date.slice(0, 7);
+    const group = monthRecords.get(month) ?? [];
+    group.push(record);
+    monthRecords.set(month, group);
+  }
+  const summaryCarriers = [
+    "SITC", "CMA", "HGL", "INFINITY", "ASL", "WINFAST", "SLA", "UFC", "SITC COWIN",
+    "MAP", "BSL", "QINGDAO", "YASUDA", "SQIL", "JCCL", "MTSN", "VSB", "HGCL", "WHL",
+    "FCL", "SNG", "ICON", "VAST", "LX PANTOS", "SAFETRANS", "MUSKAN", "MAXON", "MWN",
+    "CARU", "FDL", "OZTL", "TSLINE", "HMKL", "LKA", "KCA-OVP", "SEALEAD", "MOHILL",
+    "CAI", "TIL", "TGL", "NOBEL", "KCA", "CULINES", "SGMW", "EW", "APL", "TCLC",
+  ];
+  const carrierAliases: Record<string, string> = {
+    INFINITY: "INF", QINGDAO: "QINGDAO HLT", "LX PANTOS": "LX",
+    HMKL: "HKML", MOHILL: "MHL",
+  };
+  const detailsCarriers = [
+    "SITC", "CMA", "HGL", "WINFAST", "UFC", "INF", "YASUDA", "ASL", "SITC COWIN",
+    "BSL", "MAP", "QINGDAO HLT", "SQIL", "SLA", "JCCL", "MTSN", "VSB", "HGCL",
+    "WHL", "FCL", "SNG", "ICON", "VAST", "LX", "SAFETRANS", "MUSKAN", "MAXON",
+    "CARU", "FDL", "OZTL", "TSLINE", "HKML", "LKA", "KCA-OVP", "CAI", "SEALEAD",
+    "TIL", "MHL", "TGL", "MWN", "KCA", "CULINES", "APL", "NOBEL", "SGMW", "EW", "TCLC",
+  ];
+  const summaryBlocks = [
+    { header: 20, firstData: 23, width: 6, inFields: ["inImport"], outFields: ["outExport"] },
+    { header: 36, firstData: 39, width: 6, inFields: ["inOB"], outFields: ["outRepo"] },
+    { header: 52, firstData: 55, width: 6, inFields: ["inOnHire"], outFields: ["outOffHire"] },
+    { header: 67, firstData: 70, width: 3, inFields: [], outFields: ["outFreeUse"] },
+    { header: 83, firstData: 86, width: 6, inFields: ["inImport", "inOB", "inOnHire"], outFields: ["outExport", "outRepo", "outFreeUse", "outOffHire"] },
+  ] as const;
+  const summarySheet = "Summary-movement";
+  const detailsSheet = "SUMMARY-Details";
+  const keys = ["20", "40GP", "40HC", "40HR", "45"] as const;
+  const summaryValues = (counts: ContainerCounts): [number, number, number] => [
+    counts["20"],
+    counts["40GP"] + counts["40HC"] + counts["40HR"],
+    counts["45"],
+  ];
+  const sumFields = (
+    source: DailyMovementRecord[],
+    carrier: string | undefined,
+    fields: readonly (keyof Pick<DailyMovementRecord, "inImport" | "inOB" | "inOnHire" | "outExport" | "outRepo" | "outFreeUse" | "outOffHire">)[],
+  ): ContainerCounts => {
+    const total = { ...ZERO_COUNTS };
+    for (const record of source) {
+      if (carrier && record.carrier !== carrier) continue;
+      for (const field of fields) {
+        for (const key of keys) total[key] += record[field][key];
+      }
+    }
+    return total;
+  };
+  const sumCountFields = (
+    source: DailyMovementRecord[],
+    carrier: string | undefined,
+    fields: readonly (keyof Pick<DailyMovementRecord, "inImport" | "inOB" | "inOnHire" | "outExport" | "outRepo" | "outFreeUse" | "outOffHire">)[],
+  ) => sumFields(source, carrier, fields);
+  const daysInMonth = (year: number, month: number) => new Date(year, month, 0).getDate();
+  const excelSerial = (year: number, month: number, day: number) =>
+    Math.floor(Date.UTC(year, month - 1, day) / 86400000) + 25569;
+  const months = [
+    "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE",
+    "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER",
+  ];
+
+  for (let month = 1; month <= 11; month++) {
+    const ym = `2026-${String(month).padStart(2, "0")}`;
+    const monthlyRecords = monthRecords.get(ym) ?? [];
+    const latestDate = monthlyRecords.reduce(
+      (latest, record) => record.date > latest ? record.date : latest,
+      "",
+    );
+    const dataDate = latestDate
+      ? excelSerial(2026, month, Number(latestDate.slice(-2)))
+      : excelSerial(2026, month, daysInMonth(2026, month));
+    for (const block of summaryBlocks) {
+      const row = block.firstData + month - 1;
+      put(summarySheet, `B${row}`, 2026);
+      put(summarySheet, `C${row}`, dataDate);
+      put(summarySheet, `KE${row}`, 2026);
+      put(summarySheet, `KF${row}`, dataDate);
+
+      for (let index = 0; index < summaryCarriers.length; index++) {
+        const carrier = carrierAliases[summaryCarriers[index]] ?? summaryCarriers[index];
+        const inCounts = sumCountFields(monthlyRecords, carrier, block.inFields);
+        const outCounts = sumCountFields(monthlyRecords, carrier, block.outFields);
+        const inValues = summaryValues(inCounts);
+        const outValues = summaryValues(outCounts);
+        const startColumn = 4 + index * block.width;
+        for (let valueIndex = 0; valueIndex < inValues.length; valueIndex++) {
+          if (block.width === 3) {
+            put(summarySheet, `${excelColumnName(startColumn + valueIndex)}${row}`, outValues[valueIndex]);
+          } else {
+            put(summarySheet, `${excelColumnName(startColumn + valueIndex)}${row}`, inValues[valueIndex]);
+            put(summarySheet, `${excelColumnName(startColumn + valueIndex + 3)}${row}`, outValues[valueIndex]);
+          }
+        }
+      }
+
+      const totalIn = sumCountFields(monthlyRecords, undefined, block.inFields);
+      const totalOut = sumCountFields(monthlyRecords, undefined, block.outFields);
+      const totalValues = summaryValues(block.width === 3 ? totalOut : totalIn);
+      const totalColumn = 4 + summaryCarriers.length * block.width;
+      for (let valueIndex = 0; valueIndex < totalValues.length; valueIndex++) {
+        put(summarySheet, `${excelColumnName(totalColumn + valueIndex)}${row}`, totalValues[valueIndex]);
+      }
+      if (block.width === 6) {
+        const totalTeu = calcTEU(totalIn);
+        put(summarySheet, `${excelColumnName(totalColumn + 3)}${row}`, totalTeu);
+      }
+    }
+
+    for (let index = 0; index < 19; index++) {
+      const carrier = carrierAliases[summaryCarriers[index]] ?? summaryCarriers[index];
+      const totalIn = sumCountFields(monthlyRecords, carrier, ["inImport", "inOB", "inOnHire"]);
+      const totalOut = sumCountFields(monthlyRecords, carrier, ["outExport", "outRepo", "outFreeUse", "outOffHire"]);
+      const column = excelColumnName(293 + index);
+      put(summarySheet, `${column}${23 + month - 1}`, calcTotalBox(totalIn) + calcTotalBox(totalOut));
+    }
+  }
+
+  const totalStock = { ...ZERO_COUNTS };
+  for (const carrier of detailsCarriers) {
+    const latest = sourceRecords
+      .filter(record => record.carrier === carrier)
+      .sort((a, b) => b.date.localeCompare(a.date))[0];
+    if (latest) {
+      for (const key of keys) totalStock[key] += latest.stock[key];
+    }
+  }
+  const detailTotals = createMovementNumbers(sourceRecords, undefined, totalStock);
+  for (let index = 0; index < detailsCarriers.length; index++) {
+    const carrier = detailsCarriers[index];
+    const carrierRecords = sourceRecords.filter(record => record.carrier === carrier);
+    const lastRecord = [...carrierRecords].sort((a, b) => b.date.localeCompare(a.date))[0];
+    const stock = lastRecord?.stock ?? { ...ZERO_COUNTS };
+    const values = createMovementNumbers(carrierRecords, carrier, stock);
+    for (let valueIndex = 0; valueIndex < values.length; valueIndex++) {
+      put(detailsSheet, `${excelColumnName(valueIndex + 2)}${index + 8}`, values[valueIndex]);
+    }
+  }
+  for (let index = 0; index < detailTotals.length; index++) {
+    put(detailsSheet, `${excelColumnName(index + 2)}55`, detailTotals[index]);
+  }
+
+  const [yearText, monthText] = period.split("-");
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const periodRecordsWithStock = calculateStockRecords(periodRecords);
+  for (const carrier of TEMPLATE_CARRIERS) {
+    const sheetPath = sheetPaths.get(carrier);
+    if (!sheetPath) throw new Error(`Sheet "${carrier}" tidak ditemukan di template.`);
+    const sheetXml = await zip.file(sheetPath)!.async("string");
+    const dateRows = findDateRows(sheetXml);
+    if (dateRows.length === 0) throw new Error(`Tanggal tidak ditemukan pada sheet "${carrier}".`);
+    const carrierRecords = periodRecordsWithStock.filter(record => record.carrier === carrier);
+    const opening = carrierRecords[0]?.openingStock
+      ?? sourceRecords.find(record => record.carrier === carrier)?.openingStock
+      ?? { ...ZERO_COUNTS };
+    const calendar = buildCalendarRecords(carrierRecords, carrier, period, opening);
+    const calendarByDay = new Map(calendar.map(record => [Number(record.date.slice(-2)), record]));
+    const latest = calendar[calendar.length - 1];
+    for (let index = 0; index < dateRows.length; index++) {
+      const row = dateRows[index];
+      const day = index + 1;
+      const dayDate = day <= daysInMonth(year, month)
+        ? excelSerial(year, month, day)
+        : excelSerial(year, month + 1, 1);
+      put(carrier, `A${row}`, dayDate);
+      const dayRecord = calendarByDay.get(day);
+      const values = createMovementNumbers(
+        dayRecord ? [dayRecord] : [],
+        carrier,
+        dayRecord?.stock ?? latest?.stock ?? opening,
+      );
+      for (let valueIndex = 0; valueIndex < values.length; valueIndex++) {
+        put(carrier, `${excelColumnName(valueIndex + 2)}${row}`, values[valueIndex]);
+      }
+    }
+    const totalRow = Math.max(...dateRows) + 1;
+    const carrierTotals = createMovementNumbers(carrierRecords, carrier, latest?.stock ?? opening);
+    put(carrier, `A${totalRow}`, ` TOTAL MOVEMENT ${months[month - 1]}`);
+    put(carrier, "AW4", `STOCK ${months[(month + 10) % 12]}`);
+    for (let valueIndex = 0; valueIndex < carrierTotals.length; valueIndex++) {
+      put(carrier, `${excelColumnName(valueIndex + 2)}${totalRow}`, carrierTotals[valueIndex]);
+    }
+    for (let index = 0; index < keys.length; index++) {
+      put(carrier, `${excelColumnName(index + 49)}6`, opening[keys[index]]);
+    }
+  }
+
+  const detailTitle = `DAILY SUMMARY MOVEMENT ON ${months[month - 1]} ${year}`;
+  put(detailsSheet, "A3", detailTitle);
+  put(detailsSheet, "A55", ` TOTAL MOVEMENT ${months[month - 1]}`);
+  for (const carrier of TEMPLATE_CARRIERS) put(carrier, "A3", `${carrier} PERIODE ${months[month - 1]} ${year}`);
+
+  for (const [path, sheetChanges] of changes) {
+    const file = zip.file(path);
+    if (!file) throw new Error(`Worksheet template tidak ditemukan: ${path}`);
+    zip.file(path, patchWorksheetXml(await file.async("string"), sheetChanges));
+  }
+  await updateChartCaches(zip, sheetPaths, changes, month);
+
+  const out = await zip.generateAsync({ type: "blob", compression: "DEFLATE" });
+  const exportDate = periodRecords.reduce(
+    (latest, record) => record.date > latest ? record.date : latest,
+    period,
+  );
+  const filename = carrierFilter === "ALL"
     ? `SMRT_Daily_Movement_All_${exportDate}.xlsx`
     : `SMRT_Daily_Movement_${carrierFilter.replace(/\s/g, "_")}_${exportDate}.xlsx`;
-  await triggerDownload(wb, fname);
+  triggerBlobDownload(out, filename);
 }
 
 // Template carriers sesuai sheet asli
@@ -1254,21 +1690,9 @@ const TEMPLATE_CARRIERS = [
 ];
 
 async function downloadTemplate(): Promise<void> {
-  const wb = new ExcelJS.Workbook();
-  wb.creator = "SMRT Dashboard";
-  wb.created = new Date();
-
-  const blankRecords: DailyMovementRecord[] = [];
-  buildSummarySheet(wb, blankRecords);
-  buildDetailsSheet(wb, blankRecords);
-
-  const openingZero = { "20": 0, "40GP": 0, "40HC": 0, "40HR": 0, "45": 0 };
-  for (const carrier of TEMPLATE_CARRIERS) {
-    const blankDays = buildCalendarRecords([], carrier, "2026-11", openingZero);
-    buildCarrierSheet(wb, carrier, blankDays, openingZero, "NOVEMBER 2026");
-  }
-
-  await triggerDownload(wb, "SMRT_Daily_Movement_Template.xlsx");
+  const response = await fetch("/templates/smrt-daily-movement-template.xlsx");
+  if (!response.ok) throw new Error("Template Excel tidak dapat dimuat.");
+  triggerBlobDownload(await response.blob(), "SMRT_Daily_Movement_Template.xlsx");
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -1745,6 +2169,7 @@ export default function DailyMovementClient() {
   const [selectedCarrier, setSelectedCarrier] = useState<string>("ALL");
   const [showUpload, setShowUpload] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [uploadedFileNames, setUploadedFileNames] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1911,7 +2336,10 @@ export default function DailyMovementClient() {
   };
 
   const handleExport = () => {
-    void exportToExcel(rows, monthRecords, selectedCarrier, allRecords);
+    setExportError(null);
+    void exportToExcel(monthRecords, selectedCarrier, allRecords).catch(error => {
+      setExportError(error instanceof Error ? error.message : "Gagal mengekspor file Excel.");
+    });
   };
 
   const carrierLabel = selectedCarrier === "ALL" ? "Summary (All Carriers)" : selectedCarrier;
@@ -1967,7 +2395,12 @@ export default function DailyMovementClient() {
             </div>
           )}
           <button
-            onClick={() => void downloadTemplate()}
+            onClick={() => {
+              setExportError(null);
+              void downloadTemplate().catch(error => {
+                setExportError(error instanceof Error ? error.message : "Gagal mengunduh template Excel.");
+              });
+            }}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600 text-xs font-medium transition-colors"
           >
             <Download size={13} /> Template
@@ -1986,6 +2419,12 @@ export default function DailyMovementClient() {
           </button>
         </div>
       </div>
+
+      {exportError && (
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+          {exportError}
+        </div>
+      )}
 
       {/* ── Upload zone (toggled) ── */}
       {showUpload && (
