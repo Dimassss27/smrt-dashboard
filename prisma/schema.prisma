@@ -26,3 +26,17 @@ model DailyMovement {
   @@index([carrier, date])
   @@map("daily_movement")
 }
+
+model ChatSession {
+  id        String   @id @db.VarChar(64)
+  userId    String   @db.VarChar(64)
+  title     String   @db.VarChar(255)
+  preview   String   @db.VarChar(255)
+  model     String   @db.VarChar(64)
+  messages  Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, updatedAt])
+  @@map("chat_session")
+}

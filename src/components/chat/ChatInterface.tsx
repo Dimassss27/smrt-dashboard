@@ -343,6 +343,41 @@ export default function ChatInterface() {
   const { user } = useApp();
   const [selectedModel, setSelectedModel] = useState<AIModel>(AI_MODELS[0]);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  // Riwayat dimiliki per divisi/role: id login demo berubah tiap login sehingga tidak stabil
+  const ownerId = user ? `role-${user.role}` : null;
+  const lastSavedRef = useRef<string>("");
+
+  // Muat riwayat dari MySQL (bertahan walau server direstart / browser dibersihkan)
+  useEffect(() => {
+    if (!ownerId) return;
+    let cancelled = false;
+    setHistoryError(null);
+    fetch(`/api/chat-sessions?userId=${encodeURIComponent(ownerId)}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error ?? "Gagal memuat riwayat");
+        if (!cancelled) setSessions(Array.isArray(data.sessions) ? data.sessions : []);
+      })
+      .catch((err) => {
+        if (!cancelled) setHistoryError(err instanceof Error ? err.message : "Gagal memuat riwayat");
+      });
+    return () => { cancelled = true; };
+  }, [ownerId]);
+
+  const persistSession = useCallback((session: ChatSession) => {
+    if (!ownerId) return;
+    fetch("/api/chat-sessions", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        userId: ownerId,
+        session: { id: session.id, title: session.title, preview: session.preview, model: session.model, messages: session.messages },
+      }),
+    })
+      .then((res) => { if (!res.ok) throw new Error(); setHistoryError(null); })
+      .catch(() => setHistoryError("Riwayat belum tersimpan ke database"));
+  }, [ownerId]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
@@ -385,10 +420,20 @@ export default function ChatInterface() {
     }
     const id = sessionId;
 
-    setSessions(prev => isNew
-      ? [{ id, title, preview, model: selectedModel.id, date: new Date().toISOString(), messages: msgs }, ...prev]
-      : prev.map(s => s.id === id ? { ...s, title, preview, messages: msgs } : s)
-    );
+    // Lewati simpan ulang bila isi tidak berubah (mis. baru membuka sesi dari riwayat)
+    const signature = `${id}:${msgs.length}:${lastMsg.content.length}`;
+    if (signature === lastSavedRef.current) return;
+    lastSavedRef.current = signature;
+
+    const existing = sessions.find(s => s.id === id);
+    const session: ChatSession = {
+      id, title, preview,
+      model: existing?.model ?? selectedModel.id,
+      date: existing?.date ?? new Date().toISOString(),
+      messages: msgs,
+    };
+    setSessions(prev => isNew ? [session, ...prev] : prev.map(s => s.id === id ? session : s));
+    persistSession(session);
   }, [messages, isLoading]);
 
   const handleNewChat = useCallback(() => {
@@ -482,6 +527,11 @@ export default function ChatInterface() {
 
   const handleDeleteSession = (id: string) => {
     setSessions(prev => prev.filter(s => s.id !== id));
+    if (ownerId) {
+      fetch(`/api/chat-sessions?userId=${encodeURIComponent(ownerId)}&id=${encodeURIComponent(id)}`, { method: "DELETE" })
+        .then((res) => { if (!res.ok) throw new Error(); })
+        .catch(() => setHistoryError("Gagal menghapus riwayat dari database"));
+    }
     if (activeSessionId === id) handleNewChat();
   };
 
@@ -537,6 +587,9 @@ export default function ChatInterface() {
       <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
 
         {/* Top bar — just logo + new chat button */}
+        {historyError && (
+          <div className="px-5 py-2 text-xs bg-amber-50 text-amber-700 border-b border-amber-100">{historyError}</div>
+        )}
         <div className="flex items-center justify-between px-5 py-3 border-b border-gray-100 flex-shrink-0 bg-white">
           <div className="flex items-center gap-2">
             <span className="text-m font-bold text-[#1a3353]">SMRT AI</span>
