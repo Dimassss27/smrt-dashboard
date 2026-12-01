@@ -21,9 +21,17 @@ export function hashPassword(password: string): string {
 }
 
 export function verifyPassword(password: string, stored: string): boolean {
-  const [scheme, n, saltHex, hashHex] = stored.split("$");
-  if (scheme !== "scrypt" || !n || !saltHex || !hashHex) return false;
+  const parts = stored.split("$");
+  // Format baku: scrypt$N$salt$hash. Format manual "scrypt$salt$hash" dan "salt:hash" (N=16384) juga diterima.
+  let n = String(SCRYPT_N);
+  let saltHex: string | undefined;
+  let hashHex: string | undefined;
+  if (parts.length === 4 && parts[0] === "scrypt") [, n, saltHex, hashHex] = parts;
+  else if (parts.length === 3 && parts[0] === "scrypt") [, saltHex, hashHex] = parts;
+  else if (parts.length === 1 && stored.includes(":")) [saltHex, hashHex] = stored.split(":");
+  if (!saltHex || !hashHex || !/^[0-9a-f]+$/i.test(saltHex + hashHex) || !Number(n)) return false;
   const expected = Buffer.from(hashHex, "hex");
+  if (!expected.length) return false;
   const actual = scryptSync(password, Buffer.from(saltHex, "hex"), expected.length, { N: Number(n) });
   return timingSafeEqual(actual, expected);
 }

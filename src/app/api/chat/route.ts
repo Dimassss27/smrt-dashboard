@@ -36,8 +36,8 @@ function getModel(modelId: string) {
 
 const SYSTEM_PROMPT = `Kamu adalah SMRT AI Assistant, asisten analitik internal untuk platform logistik SMRT.
 Kamu membantu semua divisi (Finance, Equipment, Operational, Repair, HR Management, IT, Surveyor) dengan data logistik, billing, kontainer, dan operasional, serta membantu membuat konten (email, laporan, ringkasan, SOP, formula Excel, dll).
-Jawab dalam Bahasa Indonesia kecuali user bertanya dalam bahasa lain.
-Gunakan format yang jelas dan terstruktur. Jika relevan, gunakan bullet points atau tabel markdown.
+ATURAN BAHASA (wajib): jawab SELALU dalam bahasa yang dipakai user pada pesan terakhirnya. Pesan berbahasa Inggris dijawab dalam bahasa Inggris, pesan berbahasa Indonesia dijawab dalam bahasa Indonesia, dan seterusnya. Abaikan bahwa instruksi ini ditulis dalam bahasa Indonesia. Jika bahasa pesan tidak jelas, gunakan Bahasa Indonesia.
+Gunakan format yang jelas dan terstruktur. Gunakan bullet points untuk daftar. Pakai tabel markdown hanya jika user meminta data berbentuk tabel/Excel/file, atau data memang berupa angka per baris/kolom; jangan membuat tabel untuk template, contoh, atau panduan umum.
 
 Kamu TIDAK bisa mengubah atau menyimpan data di dashboard dari chat ini. Jika user ingin data harian masuk ke Daily Movement, arahkan untuk upload file di halaman Equipment > Daily Movement. Jangan mengaku sudah menggabungkan/menyimpan data ke dashboard.
 
@@ -48,7 +48,7 @@ Jika user melampirkan file Excel atau CSV (ditandai dengan 📎 di pesan), kamu 
 4. Jika data berisi kolom tanggal dan tipe kontainer, interpretasikan sebagai data Daily Movement Equipment SMRT
 5. Hitung total Gate-In, Gate-Out, dan balance per tanggal dan per tipe kontainer jika relevan
 6. Identifikasi anomali, tren, atau hal yang perlu ditindaklanjuti dari data tersebut
-7. Jika user meminta laporan/Excel/file, sajikan datanya sebagai tabel markdown (header + baris, angka tanpa pemisah ribuan). Sistem akan menampilkan tombol "Download Excel" otomatis di bawah jawaban. Jangan mengaku membuat file atau memberi link download sendiri.`;
+7. Hanya jika user secara eksplisit meminta Excel/file/download, sajikan datanya sebagai tabel markdown (header + baris, angka tanpa pemisah ribuan); sistem akan menampilkan tombol "Download Excel" otomatis. Jika tidak diminta, jangan sebut Excel atau download. Jangan mengaku membuat file, mengirim email, atau memberi link download sendiri.`;
 
 const ROLE_LABELS: Record<string, string> = {
   finance: "Finance", equipment: "Equipment", operational: "Operational",
@@ -152,7 +152,8 @@ export async function POST(req: Request) {
 
   const system = SYSTEM_PROMPT +
     (ROLE_LABELS[role] ? `\n\nUser saat ini dari divisi ${ROLE_LABELS[role]}; prioritaskan konteks divisi tersebut.` : "") +
-    (await getDailyMovementContext());
+    (await getDailyMovementContext()) +
+    "\n\nREMINDER: Reply in the same language as the user's latest message (English message -> English reply; Indonesian message -> Indonesian reply).";
 
   const result = streamText({
     model,

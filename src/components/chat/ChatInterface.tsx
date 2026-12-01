@@ -642,7 +642,7 @@ export default function ChatInterface() {
                 const prevUser = msg.role === "assistant"
                   ? [...messages.slice(0, idx)].reverse().find(m => m.role === "user")
                   : undefined;
-                const allowExcel = !!prevUser && /excel|xlsx|laporan|report|download|unduh|spreadsheet/i.test(prevUser.content);
+                const allowExcel = !!prevUser && /excel|xlsx|spreadsheet|download|unduh|\.xls/i.test(prevUser.content);
                 return (
                 <ChatBubble
                   key={msg.id}

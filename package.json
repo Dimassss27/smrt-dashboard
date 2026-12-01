@@ -10,6 +10,7 @@
     "db:generate": "node scripts/prisma-cli.cjs generate",
     "db:migrate": "node scripts/prisma-cli.cjs migrate deploy",
     "db:seed": "node scripts/seed-users.cjs",
+    "db:hash": "node scripts/hash-password.cjs",
     "test:daily-movement": "node --test tests/daily-movement.test.cjs"
   },
   "dependencies": {
