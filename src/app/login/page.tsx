@@ -62,16 +62,6 @@ const ROLE_DATA = [
   },
 ];
 
-const MOCK_CREDS: Record<UserRole, { username: string; password: string }> = {
-  finance:      { username: "finance",     password: "smrt123" },
-  equipment:    { username: "equipment",   password: "smrt123" },
-  operational:  { username: "operational", password: "smrt123" },
-  repair:       { username: "repair",      password: "smrt123" },
-  hrmanagement: { username: "hr",          password: "smrt123" },
-  it:           { username: "it",          password: "smrt123" },
-  surveyor:     { username: "surveyor",    password: "smrt123" },
-};
-
 // ── Left panel — shared between both steps ──────────────────
 function LeftPanel({ showApiTag }: { showApiTag: boolean }) {
   return (
@@ -89,7 +79,7 @@ function LeftPanel({ showApiTag }: { showApiTag: boolean }) {
         </p>
       </div>
       <p className="text-xs text-blue-200/40 leading-relaxed mt-10">
-        Sistem ini hanya untuk penggunaan internal SMRT. Semua data bersifat simulasi.
+        Sistem ini hanya untuk penggunaan internal SMRT. Akun dikelola oleh admin IT.
       </p>
     </div>
   );
@@ -120,14 +110,13 @@ export default function LoginPage() {
     e.preventDefault();
     if (!selectedRole) return;
     setError("");
-    const creds = MOCK_CREDS[selectedRole];
-    if (username !== creds.username || password !== creds.password) {
-      setError(`Username atau password salah. Gunakan: ${creds.username} / ${creds.password}`);
+    setLoading(true);
+    const result = await login(username, password, selectedRole);
+    if (!result.ok) {
+      setError(result.error);
+      setLoading(false);
       return;
     }
-    setLoading(true);
-    login(selectedRole);
-    await new Promise((r) => setTimeout(r, 400));
     router.push("/dashboard/chat");
   };
 
@@ -241,19 +230,19 @@ export default function LoginPage() {
               Masuk ke akun Anda
             </h2>
             <p className="text-sm text-gray-400 mb-7">
-              Gunakan username dan password internal SMRT.
+              Gunakan nama dan password internal SMRT.
             </p>
 
             <form onSubmit={handleLogin} className="space-y-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                  Username
+                  Nama
                 </label>
                 <input
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="Masukkan username"
+                  placeholder="Masukkan nama"
                   autoFocus
                   className="w-full px-4 py-2.5 rounded-xl border-2 border-gray-200 focus:border-[#1a3353] focus:outline-none text-sm text-gray-800 placeholder-gray-400 transition-colors"
                 />

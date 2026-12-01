@@ -344,8 +344,8 @@ export default function ChatInterface() {
   const [selectedModel, setSelectedModel] = useState<AIModel>(AI_MODELS[0]);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [historyError, setHistoryError] = useState<string | null>(null);
-  // Riwayat dimiliki per divisi/role: id login demo berubah tiap login sehingga tidak stabil
-  const ownerId = user ? `role-${user.role}` : null;
+  // Riwayat dimiliki oleh user login (id dari database); server mengambilnya dari cookie sesi
+  const ownerId = user?.id ?? null;
   const lastSavedRef = useRef<string>("");
 
   // Muat riwayat dari MySQL (bertahan walau server direstart / browser dibersihkan)
@@ -353,7 +353,7 @@ export default function ChatInterface() {
     if (!ownerId) return;
     let cancelled = false;
     setHistoryError(null);
-    fetch(`/api/chat-sessions?userId=${encodeURIComponent(ownerId)}`)
+    fetch("/api/chat-sessions")
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error ?? "Gagal memuat riwayat");
@@ -371,7 +371,6 @@ export default function ChatInterface() {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        userId: ownerId,
         session: { id: session.id, title: session.title, preview: session.preview, model: session.model, messages: session.messages },
       }),
     })
@@ -395,7 +394,7 @@ export default function ChatInterface() {
     isLoading, stop, setMessages, setInput,
   } = useChat({
     api: "/api/chat",
-    body: { modelId: selectedModel.id, role: user?.role },
+    body: { modelId: selectedModel.id },
   });
 
   const hasMessages = messages.length > 0;
@@ -528,7 +527,7 @@ export default function ChatInterface() {
   const handleDeleteSession = (id: string) => {
     setSessions(prev => prev.filter(s => s.id !== id));
     if (ownerId) {
-      fetch(`/api/chat-sessions?userId=${encodeURIComponent(ownerId)}&id=${encodeURIComponent(id)}`, { method: "DELETE" })
+      fetch(`/api/chat-sessions?id=${encodeURIComponent(id)}`, { method: "DELETE" })
         .then((res) => { if (!res.ok) throw new Error(); })
         .catch(() => setHistoryError("Gagal menghapus riwayat dari database"));
     }

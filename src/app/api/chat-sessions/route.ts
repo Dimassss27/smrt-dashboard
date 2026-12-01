@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { errorResponse, requireUser } from "@/lib/auth";
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_MESSAGES = 200;
@@ -21,15 +22,9 @@ function isMessages(value: unknown): value is StoredMessage[] {
   );
 }
 
-function dbError() {
-  return Response.json({ error: "Database tidak dapat diakses" }, { status: 503 });
-}
-
-export async function GET(req: Request) {
-  const userId = new URL(req.url).searchParams.get("userId") ?? "";
-  if (!ID_PATTERN.test(userId)) return Response.json({ error: "userId tidak valid" }, { status: 400 });
-
+export async function GET() {
   try {
+    const { id: userId } = await requireUser();
     const rows = await prisma.chatSession.findMany({
       where: { userId },
       orderBy: { updatedAt: "desc" },
@@ -45,21 +40,21 @@ export async function GET(req: Request) {
         messages: r.messages,
       })),
     });
-  } catch {
-    return dbError();
+  } catch (err) {
+    return errorResponse(err);
   }
 }
 
 export async function PUT(req: Request) {
-  let body: { userId?: unknown; session?: Record<string, unknown> };
+  let body: { session?: Record<string, unknown> };
   try {
     body = await req.json();
   } catch {
     return Response.json({ error: "Request tidak valid" }, { status: 400 });
   }
 
-  const { userId, session } = body;
-  if (typeof userId !== "string" || !ID_PATTERN.test(userId) || !session || typeof session !== "object") {
+  const { session } = body;
+  if (!session || typeof session !== "object") {
     return Response.json({ error: "Data tidak valid" }, { status: 400 });
   }
   const { id, title, preview, model, messages } = session;
@@ -76,6 +71,7 @@ export async function PUT(req: Request) {
   }
 
   try {
+    const { id: userId } = await requireUser();
     const existing = await prisma.chatSession.findUnique({ where: { id }, select: { userId: true } });
     if (existing && existing.userId !== userId) {
       return Response.json({ error: "Sesi milik user lain" }, { status: 403 });
@@ -98,23 +94,22 @@ export async function PUT(req: Request) {
       await prisma.chatSession.deleteMany({ where: { id: { in: stale.map((s) => s.id) } } });
     }
     return Response.json({ ok: true });
-  } catch {
-    return dbError();
+  } catch (err) {
+    return errorResponse(err);
   }
 }
 
 export async function DELETE(req: Request) {
-  const params = new URL(req.url).searchParams;
-  const userId = params.get("userId") ?? "";
-  const id = params.get("id") ?? "";
-  if (!ID_PATTERN.test(userId) || !ID_PATTERN.test(id)) {
+  const id = new URL(req.url).searchParams.get("id") ?? "";
+  if (!ID_PATTERN.test(id)) {
     return Response.json({ error: "Parameter tidak valid" }, { status: 400 });
   }
 
   try {
+    const { id: userId } = await requireUser();
     await prisma.chatSession.deleteMany({ where: { id, userId } });
     return Response.json({ ok: true });
-  } catch {
-    return dbError();
+  } catch (err) {
+    return errorResponse(err);
   }
 }

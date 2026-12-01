@@ -5,6 +5,7 @@ import { anthropic } from "@ai-sdk/anthropic";
 import { createGroq } from "@ai-sdk/groq";
 import { simulateAIResponse } from "@/lib/mock-data/ai-responses";
 import { prisma } from "@/lib/prisma";
+import { guard, getCurrentUser } from "@/lib/auth";
 
 const MAX_MESSAGES = 30;
 const MAX_CONTENT_CHARS = 60000;
@@ -89,14 +90,17 @@ async function getDailyMovementContext(): Promise<string> {
 }
 
 export async function POST(req: Request) {
-  let body: { messages?: unknown; modelId?: unknown; role?: unknown };
+  const denied = await guard();
+  if (denied) return denied;
+  const currentUser = await getCurrentUser();
+  let body: { messages?: unknown; modelId?: unknown };
   try {
     body = await req.json();
   } catch {
     return Response.json({ error: "Request tidak valid" }, { status: 400 });
   }
   const modelId = typeof body.modelId === "string" ? body.modelId : "mock";
-  const role = typeof body.role === "string" ? body.role : "";
+  const role = currentUser?.role ?? "";
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
     return Response.json({ error: "Pesan kosong" }, { status: 400 });
   }

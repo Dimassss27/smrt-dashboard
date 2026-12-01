@@ -40,3 +40,25 @@ model ChatSession {
   @@index([userId, updatedAt])
   @@map("chat_session")
 }
+
+model Role {
+  code     String @id @db.VarChar(32)
+  division String @db.VarChar(128)
+  users    User[]
+
+  @@map("app_role")
+}
+
+model User {
+  id           String   @id @default(cuid()) @db.VarChar(32)
+  name         String   @unique @db.VarChar(128)
+  passwordHash String   @db.VarChar(255)
+  role         String   @db.VarChar(32)
+  roleRef      Role     @relation(fields: [role], references: [code])
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([role])
+  @@map("app_user")
+}

@@ -1,82 +1,59 @@
 "use client";
 
-import React, { createContext, useContext, useState, useCallback } from "react";
+import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
 import type { UserProfile, UserRole } from "@/types";
 
 // ============================================================
-// App Context — Role & Session Management
+// App Context — sesi user berasal dari database (cookie httpOnly)
 // ============================================================
 
 interface AppContextValue {
   user: UserProfile | null;
-  login: (role: UserRole) => void;
-  logout: () => void;
+  authLoading: boolean;
+  login: (username: string, password: string, role?: UserRole) => Promise<{ ok: true } | { ok: false; error: string }>;
+  logout: () => Promise<void>;
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean) => void;
   theme: "dark" | "light";
   toggleTheme: () => void;
 }
 
-const ROLE_PROFILES: Record<UserRole, Omit<UserProfile, "id">> = {
-  finance: {
-    name: "Dewi Rahmawati",
-    role: "finance",
-    division: "Finance & Billing",
-    avatar: "DR",
-  },
-  equipment: {
-    name: "Budi Santoso",
-    role: "equipment",
-    division: "Equipment & Depot",
-    avatar: "BS",
-  },
-  operational: {
-    name: "Ahmad Fauzi",
-    role: "operational",
-    division: "Operations & Management",
-    avatar: "AF",
-  },
-  repair: {
-    name: "Rudi Repair",
-    role: "repair",
-    division: "Repair Operation",
-    avatar: "RR",
-  },
-  hrmanagement: {
-    name: "Hana HR",
-    role: "hrmanagement",
-    division: "HR Management",
-    avatar: "HH",
-  },
-  it: {
-    name: "Ivan IT",
-    role: "it",
-    division: "Information Technology",
-    avatar: "IT",
-  },
-  surveyor: {
-    name: "Sari Surveyor",
-    role: "surveyor",
-    division: "Surveyor Division",
-    avatar: "SS",
-  },
-};
-
 const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
 
-  const login = useCallback((role: UserRole) => {
-    setUser({
-      id: `user-${Date.now()}`,
-      ...ROLE_PROFILES[role],
-    });
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/auth/me")
+      .then((res) => res.json())
+      .then((data) => { if (!cancelled) setUser(data.user ?? null); })
+      .catch(() => { if (!cancelled) setUser(null); })
+      .finally(() => { if (!cancelled) setAuthLoading(false); });
+    return () => { cancelled = true; };
   }, []);
 
-  const logout = useCallback(() => {
+  const login = useCallback<AppContextValue["login"]>(async (username, password, role) => {
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: username, password, role }),
+      });
+      const data = await res.json();
+      if (!res.ok) return { ok: false, error: data.error ?? "Login gagal" };
+      setUser(data.user);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "Tidak dapat terhubung ke server" };
+    }
+  }, []);
+
+  const logout = useCallback(async () => {
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
     setUser(null);
   }, []);
 
@@ -86,7 +63,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AppContext.Provider
-      value={{ user, login, logout, sidebarOpen, setSidebarOpen, theme, toggleTheme }}
+      value={{ user, authLoading, login, logout, sidebarOpen, setSidebarOpen, theme, toggleTheme }}
     >
       {children}
     </AppContext.Provider>

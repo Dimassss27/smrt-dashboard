@@ -8,6 +8,7 @@ import { useApp } from "@/contexts/AppContext";
 
 const PAGE_META: Record<string, { title: string; subtitle: string }> = {
   "/dashboard/chat":                       { title: "AI Chat",             subtitle: "SMRT AI Assistant" },
+  "/dashboard/users":                      { title: "Kelola Akun",         subtitle: "IT Â· Manajemen user & role" },
   "/dashboard/overview":                   { title: "Status Prepayment",   subtitle: "Finance · Finance & Billing" },
   "/dashboard/billing":                    { title: "Rekap Billing",       subtitle: "Finance · Finance & Billing" },
   "/dashboard/containers":                 { title: "Invoice Jatuh Tempo", subtitle: "Finance · Finance & Billing" },
@@ -27,14 +28,14 @@ const ROLE_PAGE_META: Record<string, Record<string, { title: string; subtitle: s
 };
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
-  const { user } = useApp();
+  const { user, authLoading } = useApp();
   const router = useRouter();
   const pathname = usePathname();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
-    if (!user) router.replace("/login");
-  }, [user, router]);
+    if (!authLoading && !user) router.replace("/login");
+  }, [user, authLoading, router]);
 
   if (!user) {
     return (

@@ -50,10 +50,23 @@ rules as Next.js, including `.env.local`. If the database is unavailable or the 
 dashboard reports an error and does not claim that uploads were saved. Restart
 the Next.js server after changing `.env`.
 
-The existing application login is a client-side role demo, not server-side
-authentication. The movement API currently has no access control; do not expose
-this application or its MySQL server to untrusted networks until authentication
-and authorization are implemented. Configure MySQL backups separately.
+## Accounts, roles and AI Chat history
+
+Accounts live in the `app_user` table (scrypt-hashed passwords, `role` and
+`division` per account). Login sets an httpOnly signed session cookie; the
+Daily Movement, AI Chat and chat-history APIs require it, and chat history
+(`chat_session`) belongs to the logged-in user.
+
+1. Add `AUTH_SECRET` (random, 32+ characters) to `.env.local`.
+2. Run `npm run db:migrate`, then `npm run db:seed` once. The seed creates one
+   account per division and prints random passwords a single time.
+3. Users with the `it` role manage accounts at **Kelola Akun**
+   (`/dashboard/users`): create, change division, reset password,
+   deactivate or delete. At least one active IT admin must remain.
+
+AI Chat uses Groq when `GROQ_API_KEY` is set in `.env.local`. Restart the
+server after changing `.env.local`. Configure MySQL backups separately, and
+serve the app over HTTPS before exposing it beyond a trusted network.
 
 ## Getting Started
 

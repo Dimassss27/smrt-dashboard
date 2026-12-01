@@ -39,8 +39,9 @@ const ROLE_NAV: Record<UserRole, NavItem[]> = {
     { label: "AI Chat",    href: "/dashboard/chat",     icon: <MessageSquare size={16} /> },
   ],
   it: [
-    { label: "Overview",   href: "/dashboard/overview", icon: <LayoutDashboard size={16} /> },
-    { label: "AI Chat",    href: "/dashboard/chat",     icon: <MessageSquare size={16} /> },
+    { label: "Overview",     href: "/dashboard/overview", icon: <LayoutDashboard size={16} /> },
+    { label: "Kelola Akun",  href: "/dashboard/users",    icon: <Users size={16} /> },
+    { label: "AI Chat",      href: "/dashboard/chat",     icon: <MessageSquare size={16} /> },
   ],
   surveyor: [
     { label: "Overview",   href: "/dashboard/overview", icon: <LayoutDashboard size={16} /> },
@@ -194,7 +195,7 @@ function SidebarInner({
                 <User size={14} className="text-gray-400" /> Profil Saya
               </button>
               <button
-                onClick={() => { setProfileOpen(false); logout(); router.push("/login"); }}
+                onClick={async () => { setProfileOpen(false); await logout(); router.push("/login"); }}
                 className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-red-500 hover:bg-red-50 transition-colors border-t border-gray-100"
               >
                 <LogOut size={14} /> Keluar

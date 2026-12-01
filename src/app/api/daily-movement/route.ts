@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { guard } from "@/lib/auth";
 import { CARRIERS, CONTAINER_TYPES, type ContainerCounts } from "@/types";
 
 type MovementField =
@@ -69,6 +70,8 @@ function parseUpload(value: unknown): UploadItem[] | null {
 }
 
 export async function GET() {
+  const denied = await guard();
+  if (denied) return denied;
   try {
     const movements = await prisma.dailyMovement.findMany({ orderBy: [{ date: "asc" }, { carrier: "asc" }] });
     for (const row of movements) {
@@ -85,6 +88,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const denied = await guard(["equipment", "it"]);
+  if (denied) return denied;
   let body: unknown;
   try {
     body = await request.json();
