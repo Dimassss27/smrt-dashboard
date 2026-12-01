@@ -301,7 +301,8 @@ function parseAttachedFile(file: File): Promise<AttachedFile> {
           const data = new Uint8Array(e.target!.result as ArrayBuffer);
           const wb = XLSX.read(data, { type: "array" });
           const ws = wb.Sheets[wb.SheetNames[0]];
-          const rows = XLSX.utils.sheet_to_json<Record<string, string | number | null>>(ws, { defval: null });
+          // raw:false memakai format tampilan Excel, sehingga tanggal/jam terbaca benar
+          const rows = XLSX.utils.sheet_to_json<Record<string, string | number | null>>(ws, { defval: null, raw: false });
 
           const previewRows = rows.slice(0, 5);
           const headers = rows.length > 0 ? Object.keys(rows[0]) : [];
@@ -364,9 +365,9 @@ export default function ChatInterface() {
 
   const hasMessages = messages.length > 0;
 
-  // Save to session on new message
+  // Save to session once streaming finishes (not per token, to avoid update-depth overflow)
   useEffect(() => {
-    if (messages.length === 0) return;
+    if (isLoading || messages.length === 0) return;
     const firstUserMsg = messages.find(m => m.role === "user");
     if (!firstUserMsg) return;
 
@@ -388,7 +389,7 @@ export default function ChatInterface() {
       ? [{ id, title, preview, model: selectedModel.id, date: new Date().toISOString(), messages: msgs }, ...prev]
       : prev.map(s => s.id === id ? { ...s, title, preview, messages: msgs } : s)
     );
-  }, [messages]);
+  }, [messages, isLoading]);
 
   const handleNewChat = useCallback(() => {
     setMessages([]);
@@ -585,9 +586,15 @@ export default function ChatInterface() {
           ) : (
             /* ── Messages ── */
             <div className="py-4 space-y-1 max-w-3xl mx-auto w-full">
-              {messages.map((msg) => (
+              {messages.map((msg, idx) => {
+                const prevUser = msg.role === "assistant"
+                  ? [...messages.slice(0, idx)].reverse().find(m => m.role === "user")
+                  : undefined;
+                const allowExcel = !!prevUser && /excel|xlsx|laporan|report|download|unduh|spreadsheet/i.test(prevUser.content);
+                return (
                 <ChatBubble
                   key={msg.id}
+                  allowExcel={allowExcel}
                   message={{
                     id: msg.id,
                     role: msg.role as "user" | "assistant",
@@ -595,7 +602,8 @@ export default function ChatInterface() {
                     timestamp: new Date(),
                   }}
                 />
-              ))}
+                );
+              })}
 
               {isLoading && messages[messages.length - 1]?.role === "user" && (
                 <div className="flex gap-3 px-4 py-2">
