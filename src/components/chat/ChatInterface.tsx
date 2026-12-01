@@ -99,7 +99,8 @@ function ModelSelector({ selected, onSelect, upward = false }: {
   };
 
   const groups = [
-    { label: "Simulasi",  models: AI_MODELS.filter(m => m.provider === "mock") },
+    { label: "Groq (Gratis)", models: AI_MODELS.filter(m => m.provider === "groq") },
+  { label: "Simulasi",  models: AI_MODELS.filter(m => m.provider === "mock") },
     { label: "OpenAI",    models: AI_MODELS.filter(m => m.provider === "openai") },
     { label: "Google",    models: AI_MODELS.filter(m => m.provider === "google") },
     { label: "Anthropic", models: AI_MODELS.filter(m => m.provider === "anthropic") },
@@ -342,6 +343,7 @@ export default function ChatInterface() {
   const [selectedModel, setSelectedModel] = useState<AIModel>(AI_MODELS[0]);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const activeSessionIdRef = useRef<string | null>(null);
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -357,7 +359,7 @@ export default function ChatInterface() {
     isLoading, stop, setMessages, setInput,
   } = useChat({
     api: "/api/chat",
-    body: { modelId: selectedModel.id },
+    body: { modelId: selectedModel.id, role: user?.role },
   });
 
   const hasMessages = messages.length > 0;
@@ -372,27 +374,25 @@ export default function ChatInterface() {
     const lastMsg = messages[messages.length - 1];
     const preview = lastMsg.content.slice(0, 60);
 
-    setSessions(prev => {
-      if (activeSessionId) {
-        return prev.map(s => s.id === activeSessionId
-          ? { ...s, title, preview, messages: messages.map(m => ({ role: m.role, content: m.content })) }
-          : s
-        );
-      } else {
-        const newId = `session-${Date.now()}`;
-        setActiveSessionId(newId);
-        return [{
-          id: newId, title, preview,
-          model: selectedModel.id,
-          date: new Date().toISOString(),
-          messages: messages.map(m => ({ role: m.role, content: m.content })),
-        }, ...prev];
-      }
-    });
+    const msgs = messages.map(m => ({ role: m.role, content: m.content }));
+    let sessionId = activeSessionIdRef.current;
+    const isNew = !sessionId;
+    if (!sessionId) {
+      sessionId = `session-${Date.now()}`;
+      activeSessionIdRef.current = sessionId;
+      setActiveSessionId(sessionId);
+    }
+    const id = sessionId;
+
+    setSessions(prev => isNew
+      ? [{ id, title, preview, model: selectedModel.id, date: new Date().toISOString(), messages: msgs }, ...prev]
+      : prev.map(s => s.id === id ? { ...s, title, preview, messages: msgs } : s)
+    );
   }, [messages]);
 
   const handleNewChat = useCallback(() => {
     setMessages([]);
+    activeSessionIdRef.current = null;
     setActiveSessionId(null);
     setInput("");
     setAttachedFiles([]);
@@ -472,6 +472,7 @@ export default function ChatInterface() {
   };
 
   const handleSelectSession = (session: ChatSession) => {
+    activeSessionIdRef.current = session.id;
     setActiveSessionId(session.id);
     const model = AI_MODELS.find(m => m.id === session.model) ?? AI_MODELS[0];
     setSelectedModel(model);

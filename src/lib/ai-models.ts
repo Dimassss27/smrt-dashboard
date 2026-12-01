@@ -1,9 +1,9 @@
-// ── AI Model Definitions ─────────────────────────────────────
+﻿// â”€â”€ AI Model Definitions â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export interface AIModel {
   id: string;
   name: string;
-  provider: "openai" | "google" | "anthropic" | "mock";
+  provider: "openai" | "google" | "anthropic" | "groq" | "mock";
   description: string;
   badge?: string;
   badgeColor?: string;
@@ -11,6 +11,24 @@ export interface AIModel {
 }
 
 export const AI_MODELS: AIModel[] = [
+  {
+    id: "groq-gpt-oss-120b",
+    name: "GPT-OSS 120B (Groq)",
+    provider: "groq",
+    description: "Gratis via Groq, cerdas untuk analisis data",
+    badge: "Free",
+    badgeColor: "bg-green-100 text-green-700",
+    requiresKey: false,
+  },
+  {
+    id: "groq-gpt-oss-20b",
+    name: "GPT-OSS 20B (Groq)",
+    provider: "groq",
+    description: "Gratis via Groq, sangat cepat",
+    badge: "Free",
+    badgeColor: "bg-green-100 text-green-700",
+    requiresKey: false,
+  },
   {
     id: "mock",
     name: "SMRT Mock AI",

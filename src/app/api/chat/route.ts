@@ -2,10 +2,25 @@ import { streamText } from "ai";
 import { openai } from "@ai-sdk/openai";
 import { google } from "@ai-sdk/google";
 import { anthropic } from "@ai-sdk/anthropic";
+import { createGroq } from "@ai-sdk/groq";
 import { simulateAIResponse } from "@/lib/mock-data/ai-responses";
+import { prisma } from "@/lib/prisma";
+
+const MAX_MESSAGES = 30;
+const MAX_CONTENT_CHARS = 60000;
+
+const GROQ_MODELS: Record<string, string> = {
+  "groq-gpt-oss-120b": "openai/gpt-oss-120b",
+  "groq-gpt-oss-20b": "openai/gpt-oss-20b",
+};
 
 // ── Model registry ────────────────────────────────────────────
 function getModel(modelId: string) {
+  if (GROQ_MODELS[modelId]) {
+    const apiKey = process.env.GROQ_API_KEY;
+    if (!apiKey) return null;
+    return createGroq({ apiKey })(GROQ_MODELS[modelId]);
+  }
   switch (modelId) {
     case "gpt-4o":           return openai("gpt-4o");
     case "gpt-4o-mini":      return openai("gpt-4o-mini");
@@ -19,7 +34,7 @@ function getModel(modelId: string) {
 }
 
 const SYSTEM_PROMPT = `Kamu adalah SMRT AI Assistant, asisten analitik internal untuk platform logistik SMRT.
-Kamu membantu divisi Finance, Equipment, dan Operational dengan data logistik, billing, kontainer, dan operasional.
+Kamu membantu semua divisi (Finance, Equipment, Operational, Repair, HR Management, IT, Surveyor) dengan data logistik, billing, kontainer, dan operasional, serta membantu membuat konten (email, laporan, ringkasan, SOP, formula Excel, dll).
 Jawab dalam Bahasa Indonesia kecuali user bertanya dalam bahasa lain.
 Gunakan format yang jelas dan terstruktur. Jika relevan, gunakan bullet points atau tabel markdown.
 
@@ -31,8 +46,68 @@ Jika user melampirkan file Excel atau CSV (ditandai dengan 📎 di pesan), kamu 
 5. Hitung total Gate-In, Gate-Out, dan balance per tanggal dan per tipe kontainer jika relevan
 6. Identifikasi anomali, tren, atau hal yang perlu ditindaklanjuti dari data tersebut`;
 
+const ROLE_LABELS: Record<string, string> = {
+  finance: "Finance", equipment: "Equipment", operational: "Operational",
+  repair: "Repair", hrmanagement: "HR Management", it: "IT", surveyor: "Surveyor",
+};
+
+type Counts = Record<string, unknown>;
+function sumCounts(c: unknown): number {
+  if (!c || typeof c !== "object") return 0;
+  return Object.values(c as Counts).reduce<number>((a, v) => a + (typeof v === "number" ? v : 0), 0);
+}
+
+// Ringkasan Daily Movement dari MySQL sebagai konteks data untuk AI.
+async function getDailyMovementContext(): Promise<string> {
+  try {
+    const rows = await prisma.dailyMovement.findMany({ orderBy: { date: "desc" }, take: 5000 });
+    if (rows.length === 0) return "";
+    const fields = ["inImport", "inOB", "inOnHire", "outExport", "outRepo", "outFreeUse", "outOffHire"] as const;
+    const byDate = new Map<string, Record<string, number>>();
+    const byCarrier = new Map<string, Record<string, number>>();
+    for (const r of rows) {
+      for (const [map, key] of [[byDate, r.date], [byCarrier, r.carrier]] as const) {
+        const acc = map.get(key) ?? {};
+        for (const f of fields) acc[f] = (acc[f] ?? 0) + sumCounts(r[f]);
+        map.set(key, acc);
+      }
+    }
+    const dates = [...byDate.keys()].sort().slice(-31);
+    const line = (k: string, v: Record<string, number>) =>
+      `${k}: ` + fields.map(f => `${f}=${v[f] ?? 0}`).join(", ");
+    return `\n\nDATA DAILY MOVEMENT (database, total semua carrier & ukuran; IN = inImport/inOB/inOnHire, OUT = outExport/outRepo/outFreeUse/outOffHire):\nPer tanggal (maks 31 hari terakhir):\n` +
+      dates.map(d => line(d, byDate.get(d)!)).join("\n") +
+      `\n\nTotal per carrier (seluruh periode):\n` +
+      [...byCarrier.entries()].map(([k, v]) => line(k, v)).join("\n") +
+      `\n\nGunakan data ini bila user bertanya tentang Daily Movement. Jangan mengarang angka di luar data.`;
+  } catch {
+    return "";
+  }
+}
+
 export async function POST(req: Request) {
-  const { messages, modelId } = await req.json();
+  let body: { messages?: unknown; modelId?: unknown; role?: unknown };
+  try {
+    body = await req.json();
+  } catch {
+    return Response.json({ error: "Request tidak valid" }, { status: 400 });
+  }
+  const modelId = typeof body.modelId === "string" ? body.modelId : "mock";
+  const role = typeof body.role === "string" ? body.role : "";
+  if (!Array.isArray(body.messages) || body.messages.length === 0) {
+    return Response.json({ error: "Pesan kosong" }, { status: 400 });
+  }
+  const messages = (body.messages as { role: string; content: unknown }[])
+    .filter(m => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+    .slice(-MAX_MESSAGES) as { role: "user" | "assistant"; content: string }[];
+  const totalChars = messages.reduce((a, m) => a + m.content.length, 0);
+  if (messages.length === 0 || totalChars > MAX_CONTENT_CHARS) {
+    return Response.json({ error: "Pesan terlalu panjang. Kurangi ukuran file/pesan lalu coba lagi." }, { status: 413 });
+  }
+
+  if (GROQ_MODELS[modelId] && !process.env.GROQ_API_KEY) {
+    return Response.json({ error: "GROQ_API_KEY belum diset di .env.local" }, { status: 503 });
+  }
 
   // If no API key or mock mode, use mock response
   const model = getModel(modelId);
@@ -68,11 +143,24 @@ export async function POST(req: Request) {
     );
   }
 
+  const system = SYSTEM_PROMPT +
+    (ROLE_LABELS[role] ? `\n\nUser saat ini dari divisi ${ROLE_LABELS[role]}; prioritaskan konteks divisi tersebut.` : "") +
+    (await getDailyMovementContext());
+
   const result = streamText({
     model,
-    system: SYSTEM_PROMPT,
+    system,
     messages,
+    maxRetries: 1,
   });
 
-  return result.toDataStreamResponse();
+  return result.toDataStreamResponse({
+    getErrorMessage: (error) => {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error("[api/chat]", msg);
+      if (/rate limit|429/i.test(msg)) return "Batas penggunaan Groq gratis tercapai. Coba lagi beberapa saat.";
+      if (/401|invalid api key/i.test(msg)) return "API key tidak valid.";
+      return "Gagal memproses permintaan AI.";
+    },
+  });
 }
