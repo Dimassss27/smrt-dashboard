@@ -1,5 +1,60 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## Daily Movement: MySQL and Prisma
+
+Daily Movement stores uploaded IN and OUT counts in MySQL. The dashboard loads
+the saved records on opening, and closing the upload notification does not
+delete them. A repeated upload replaces only the supplied direction for the
+same date and carrier; the other direction remains unchanged. Import a template
+to provide opening stock. HTR files do not contain opening stock, so it remains
+zero until a template provides it. Uploading a template replaces **both** IN
+and OUT for the dates and carriers in that template, including zero values;
+make sure its movement values are correct before uploading it. Dashboard
+movement data is not seeded with example movements.
+
+1. Start a MySQL 8 server. In DBeaver, connect to it and create an empty
+   database, for example:
+
+   ```sql
+   CREATE DATABASE smrt_dashboard CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+   ```
+
+2. In the project root, add a connection URL to `.env.local` (or `.env`).
+   Replace the placeholders with your own MySQL account and password; do not
+   commit this file or send its contents to others.
+
+   ```env
+   DATABASE_URL="mysql://USER:PASSWORD@127.0.0.1:3306/smrt_dashboard"
+   ```
+
+   Percent-encode special characters in the username and password. The MySQL
+   account needs permissions to connect to the database, apply migrations, and
+   read and write its tables.
+
+3. From the project directory, run:
+
+   ```powershell
+   npm install
+   npm run db:generate
+   npm run db:migrate
+   npm run dev
+   ```
+
+4. Upload the IN and OUT files again: data previously held only in the browser
+   cannot be recovered after it was cleared or the page was reloaded. In
+   DBeaver, refresh the schema and inspect the `daily_movement` table. Count
+   columns contain JSON objects keyed by container type.
+
+The `db:generate` and `db:migrate` scripts load environment files using the same
+rules as Next.js, including `.env.local`. If the database is unavailable or the migration has not been applied, the
+dashboard reports an error and does not claim that uploads were saved. Restart
+the Next.js server after changing `.env`.
+
+The existing application login is a client-side role demo, not server-side
+authentication. The movement API currently has no access control; do not expose
+this application or its MySQL server to untrusted networks until authentication
+and authorization are implemented. Configure MySQL backups separately.
+
 ## Getting Started
 
 First, run the development server:

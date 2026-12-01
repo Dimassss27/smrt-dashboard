@@ -121,7 +121,8 @@ function buildTableRows(
   // Determine opening stock (from the first record of each carrier)
   const openingStockMap = new Map<string, ContainerCounts>();
   for (const r of filtered) {
-    if (!openingStockMap.has(r.carrier)) {
+    const opening = openingStockMap.get(r.carrier);
+    if (!opening || (!hasContainerCounts(opening) && hasContainerCounts(r.openingStock))) {
       openingStockMap.set(r.carrier, { ...r.openingStock });
     }
   }
@@ -1181,7 +1182,8 @@ function buildCalendarRecords(
 
   for (let day = 1; day <= daysInMonth; day++) {
     const date = `${yearText}-${monthText}-${String(day).padStart(2, "0")}`;
-    dailyRecords.push(recordsByDate.get(date) ?? {
+    const existing = recordsByDate.get(date);
+    dailyRecords.push(existing ? { ...existing, openingStock: { ...openingStock } } : {
       id: `${carrier}-${date}`,
       date,
       carrier,
@@ -1611,15 +1613,19 @@ async function exportToExcel(
   const [yearText, monthText] = period.split("-");
   const year = Number(yearText);
   const month = Number(monthText);
-  const periodRecordsWithStock = calculateStockRecords(periodRecords);
   for (const carrier of TEMPLATE_CARRIERS) {
     const sheetPath = sheetPaths.get(carrier);
     if (!sheetPath) throw new Error(`Sheet "${carrier}" tidak ditemukan di template.`);
     const sheetXml = await zip.file(sheetPath)!.async("string");
     const dateRows = findDateRows(sheetXml);
     if (dateRows.length === 0) throw new Error(`Tanggal tidak ditemukan pada sheet "${carrier}".`);
-    const carrierRecords = periodRecordsWithStock.filter(record => record.carrier === carrier);
-    const opening = carrierRecords[0]?.openingStock
+    const carrierRecords = periodRecords.filter(record => record.carrier === carrier);
+    const previousRecord = sourceRecords
+      .filter(record => record.carrier === carrier && record.date < `${period}-01`)
+      .sort((a, b) => b.date.localeCompare(a.date))[0];
+    const opening = previousRecord?.stock
+      ?? carrierRecords.find(record => hasContainerCounts(record.openingStock))?.openingStock
+      ?? carrierRecords[0]?.openingStock
       ?? sourceRecords.find(record => record.carrier === carrier)?.openingStock
       ?? { ...ZERO_COUNTS };
     const calendar = buildCalendarRecords(carrierRecords, carrier, period, opening);
@@ -1968,26 +1974,6 @@ function parseHTRFile(sheet: XLSX.WorkSheet): ParsedMovementRecord[] {
   return [...aggregated.values()];
 }
 
-function mergeMovementDirections(
-  existing: DailyMovementRecord | undefined,
-  incoming: DailyMovementRecord,
-  directions: Set<MovementDirection>,
-): DailyMovementRecord {
-  if (!existing) return incoming;
-  return {
-    ...existing,
-    ...incoming,
-    openingStock: hasContainerCounts(incoming.openingStock) ? incoming.openingStock : existing.openingStock,
-    inImport: directions.has("in") ? incoming.inImport : existing.inImport,
-    inOB: directions.has("in") ? incoming.inOB : existing.inOB,
-    inOnHire: directions.has("in") ? incoming.inOnHire : existing.inOnHire,
-    outExport: directions.has("out") ? incoming.outExport : existing.outExport,
-    outRepo: directions.has("out") ? incoming.outRepo : existing.outRepo,
-    outFreeUse: directions.has("out") ? incoming.outFreeUse : existing.outFreeUse,
-    outOffHire: directions.has("out") ? incoming.outOffHire : existing.outOffHire,
-  };
-}
-
 // ══════════════════════════════════════════════════════════════
 // SUB-COMPONENTS
 // ══════════════════════════════════════════════════════════════
@@ -2206,10 +2192,11 @@ function MovementTable({ rows }: { rows: TableRow[] }) {
 // ══════════════════════════════════════════════════════════════
 
 export default function DailyMovementClient() {
-  // Base seed data (data utama) — immutable
-  const [seedRecords] = useState<DailyMovementRecord[]>(generateSeedRecords());
-  // Uploaded data (HTR / template) — accumulates on top of seed
   const [uploadedRecords, setUploadedRecords] = useState<DailyMovementRecord[]>([]);
+  const [databaseReady, setDatabaseReady] = useState(false);
+  const [databaseError, setDatabaseError] = useState<string | null>(null);
+  const [loadingDatabase, setLoadingDatabase] = useState(true);
+  const [savingUpload, setSavingUpload] = useState(false);
   // Month filter — format "2026-11"
   const [selectedMonth, setSelectedMonth] = useState<string>("");
   const [selectedCarrier, setSelectedCarrier] = useState<string>("ALL");
@@ -2219,19 +2206,41 @@ export default function DailyMovementClient() {
   const [uploadedFileNames, setUploadedFileNames] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Merge seed + uploaded by date|carrier key (uploaded takes precedence)
-  const allRecords = useMemo(() => {
-    const map = new Map<string, DailyMovementRecord>();
-    // Add seed first
-    for (const r of seedRecords) {
-      map.set(`${r.date}|${r.carrier}`, { ...r });
+  const loadDatabase = useCallback(async () => {
+    const response = await fetch("/api/daily-movement", { cache: "no-store" });
+    const body: { movements?: DailyMovementRecord[]; error?: string } = await response.json();
+    if (!response.ok) throw new Error(body.error ?? "Gagal memuat data dari database.");
+    if (!Array.isArray(body.movements)) throw new Error("Respons database tidak valid.");
+    return body.movements.map(record => ({
+      ...record,
+      id: `${record.carrier}-${record.date}`,
+      stock: { ...ZERO_COUNTS },
+    }));
+  }, []);
+
+  const refreshDatabase = useCallback(async () => {
+    setLoadingDatabase(true);
+    try {
+      const records = await loadDatabase();
+      setUploadedRecords(records);
+      setDatabaseError(null);
+      setDatabaseReady(true);
+    } catch (error) {
+      setDatabaseReady(false);
+      setDatabaseError(error instanceof Error ? error.message : "Gagal memuat database.");
+    } finally {
+      setLoadingDatabase(false);
     }
-    // Overwrite with uploaded data (HTR is source of truth for that date)
-    for (const r of uploadedRecords) {
-      map.set(`${r.date}|${r.carrier}`, { ...r });
-    }
-    return calculateStockRecords([...map.values()]);
-  }, [seedRecords, uploadedRecords]);
+  }, [loadDatabase]);
+
+  useEffect(() => {
+    void refreshDatabase();
+  }, [refreshDatabase]);
+
+  const allRecords = useMemo(
+    () => calculateStockRecords(uploadedRecords),
+    [uploadedRecords],
+  );
 
   // Available months from all data
   const availableMonths = useMemo(() => {
@@ -2257,8 +2266,9 @@ export default function DailyMovementClient() {
 
   // Build table rows based on selection + month filter
   const rows = useMemo(() => {
-    return buildTableRows(monthRecords, selectedCarrier === "ALL" ? undefined : selectedCarrier);
-  }, [monthRecords, selectedCarrier]);
+    const allRows = buildTableRows(allRecords, selectedCarrier === "ALL" ? undefined : selectedCarrier);
+    return selectedMonth ? allRows.filter(row => row.date.startsWith(selectedMonth)) : allRows;
+  }, [allRecords, selectedCarrier, selectedMonth]);
 
   // Get dates and latest date info (within filtered month)
   const dates = useMemo(() => [...new Set(rows.map(r => r.date))].sort((a, b) => b.localeCompare(a)), [rows]);
@@ -2299,7 +2309,8 @@ export default function DailyMovementClient() {
       return;
     }
     const reader = new FileReader();
-    reader.onload = (e) => {
+    setSavingUpload(true);
+    reader.onload = async (e) => {
       try {
         const data = new Uint8Array(e.target!.result as ArrayBuffer);
         const wb = XLSX.read(data, { type: "array", cellDates: false });
@@ -2353,28 +2364,36 @@ export default function DailyMovementClient() {
           for (const direction of directions) previous.directions.add(direction);
         }
 
-        if (isHTRRaw) {
-          const openingByCarrier = new Map<string, ContainerCounts>();
-          for (const record of seedRecords) {
-            if (!openingByCarrier.has(record.carrier)) openingByCarrier.set(record.carrier, record.openingStock);
-          }
-          for (const { record } of aggregated.values()) {
-            if (!hasContainerCounts(record.openingStock)) {
-              record.openingStock = { ...(openingByCarrier.get(record.carrier) ?? ZERO_COUNTS) };
-            }
-          }
-        }
-
-        // Replace the uploaded direction only; keep the other direction for the same date and carrier.
-        setUploadedRecords(prev => {
-          const map = new Map<string, DailyMovementRecord>();
-          const seedByKey = new Map(seedRecords.map(record => [`${record.date}|${record.carrier}`, record]));
-          for (const r of prev) map.set(`${r.date}|${r.carrier}`, { ...r });
-          for (const [key, { record, directions }] of aggregated) {
-            map.set(key, mergeMovementDirections(map.get(key) ?? seedByKey.get(key), record, directions));
-          }
-          return [...map.values()];
+        const payload = [...aggregated.values()].map(({ record, directions }) => ({
+          date: record.date,
+          carrier: record.carrier,
+          directions: [...directions],
+          openingStock: isHTRRaw ? null : record.openingStock,
+          counts: {
+            inImport: record.inImport, inOB: record.inOB, inOnHire: record.inOnHire,
+            outExport: record.outExport, outRepo: record.outRepo,
+            outFreeUse: record.outFreeUse, outOffHire: record.outOffHire,
+          },
+        }));
+        const response = await fetch("/api/daily-movement", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
         });
+        const result: { error?: string } = await response.json();
+        if (!response.ok) throw new Error(result.error ?? "Gagal menyimpan data ke database.");
+
+        try {
+          setUploadedRecords(await loadDatabase());
+          setDatabaseError(null);
+        } catch (error) {
+          setDatabaseReady(false);
+          setDatabaseError(
+            error instanceof Error
+              ? `Data tersimpan, tetapi dashboard gagal diperbarui: ${error.message}`
+              : "Data tersimpan, tetapi dashboard gagal diperbarui.",
+          );
+        }
 
         // Auto-switch to the month of the uploaded data
         const latestUploadedDate = [...aggregated.values()].reduce(
@@ -2390,14 +2409,18 @@ export default function DailyMovementClient() {
         setShowUpload(false);
       } catch (error) {
         setUploadError(error instanceof Error ? error.message : "Gagal membaca file. Pastikan file tidak rusak.");
+      } finally {
+        setSavingUpload(false);
       }
     };
-    reader.onerror = () => setUploadError("Gagal membaca file. Silakan coba lagi.");
+    reader.onerror = () => {
+      setUploadError("Gagal membaca file. Silakan coba lagi.");
+      setSavingUpload(false);
+    };
     reader.readAsArrayBuffer(file);
-  }, [seedRecords]);
+  }, [loadDatabase]);
 
   const handleClearUpload = () => {
-    setUploadedRecords([]);
     setUploadedFileNames([]);
     setUploadError(null);
   };
@@ -2456,7 +2479,7 @@ export default function DailyMovementClient() {
             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-green-50 border border-green-200 text-xs text-green-700">
               <FileSpreadsheet size={12} />
               <span className="max-w-[140px] truncate">{uploadedFileNames.length} file uploaded</span>
-              <button onClick={handleClearUpload} className="ml-1 hover:text-red-500 transition-colors">
+              <button onClick={handleClearUpload} aria-label="Tutup notifikasi upload" className="ml-1 hover:text-red-500 transition-colors">
                 <X size={11} />
               </button>
             </div>
@@ -2474,13 +2497,15 @@ export default function DailyMovementClient() {
           </button>
           <button
             onClick={() => { setShowUpload(o => !o); setUploadError(null); }}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1a3353] hover:bg-[#152a44] text-white text-xs font-medium transition-colors"
+            disabled={!databaseReady || loadingDatabase || savingUpload}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1a3353] hover:bg-[#152a44] text-white text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <Upload size={13} /> Upload Data
+            <Upload size={13} /> {savingUpload ? "Menyimpan..." : "Upload Data"}
           </button>
           <button
             onClick={handleExport}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#1a3353] text-[#1a3353] hover:bg-[#f0f4f8] text-xs font-medium transition-colors"
+            disabled={!databaseReady || loadingDatabase || savingUpload}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#1a3353] text-[#1a3353] hover:bg-[#f0f4f8] text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Download size={13} /> Export Excel
           </button>
@@ -2491,6 +2516,18 @@ export default function DailyMovementClient() {
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
           {exportError}
         </div>
+      )}
+      {loadingDatabase && <p className="text-xs text-gray-500">Memuat data dari database...</p>}
+      {databaseError && (
+        <div role="alert" className="flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+          <span>{databaseError}</span>
+          <button type="button" onClick={() => void refreshDatabase()} className="font-semibold underline">Coba lagi</button>
+        </div>
+      )}
+      {databaseReady && uploadedRecords.length > 0 && (
+        <p className="text-xs text-gray-500">
+          Movement ditampilkan dari database. Stok awal HTR bernilai nol jika belum diisi melalui template.
+        </p>
       )}
 
       {/* ── Upload zone (toggled) ── */}
@@ -2508,13 +2545,15 @@ export default function DailyMovementClient() {
               <p className="text-xs text-gray-400 mt-1">Klik untuk pilih file Excel (.xlsx / .xls)</p>
               <p className="text-[11px] text-gray-500 mt-0.5">
                 HTR IN/OUT atau template SMRT. Upload ulang mengganti arah yang sama untuk tanggal dan carrier yang sama.
-                Data upload masih sementara dan akan hilang saat halaman dimuat ulang.
+                Data disimpan ke MySQL. Stok awal HTR diasumsikan nol jika belum diisi dari template.
+                Upload template mengganti IN dan OUT, termasuk nilai nol.
               </p>
             </div>
             <input
               ref={fileInputRef}
               type="file"
               accept=".xlsx,.xls"
+              disabled={!databaseReady || loadingDatabase || savingUpload}
               className="hidden"
               onChange={e => { const f = e.target.files?.[0]; if (f) handleFile(f); e.target.value = ""; }}
             />

@@ -1,0 +1,28 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model DailyMovement {
+  id           Int      @id @default(autoincrement())
+  date         String   @db.VarChar(10)
+  carrier      String   @db.VarChar(64)
+  inImport     Json
+  inOB         Json
+  inOnHire     Json
+  outExport    Json
+  outRepo      Json
+  outFreeUse   Json
+  outOffHire   Json
+  openingStock Json
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([date, carrier])
+  @@index([carrier, date])
+  @@map("daily_movement")
+}
