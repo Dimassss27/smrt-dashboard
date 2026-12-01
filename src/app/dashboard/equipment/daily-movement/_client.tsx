@@ -1781,6 +1781,8 @@ const HTR_CARRIER_MAP: Record<string, string> = {
   "CMA CGM": "CMA",
   "ASL": "ASL",
   "SNG": "SNG",
+  "SLL": "SAFETRANS",
+  "LXPI": "LX",
   "LKA": "LKA",
   "TCLC": "TCLC",
   "HGL": "HGL",
@@ -1857,89 +1859,133 @@ const HTR_ACTIN_MAP: Record<string, MovementTarget> = {
   "EXPORT": { dir: "out", field: "outExport" },
   "REPO": { dir: "out", field: "outRepo" },
   "RE": { dir: "out", field: "outRepo" },
+  "RPO": { dir: "out", field: "outRepo" },
   "FU": { dir: "out", field: "outFreeUse" },
   "FREEUSE": { dir: "out", field: "outFreeUse" },
   "FREE": { dir: "out", field: "outFreeUse" },
+  "FRE": { dir: "out", field: "outFreeUse" },
   "OFF": { dir: "out", field: "outOffHire" },
   "OFFHIRE": { dir: "out", field: "outOffHire" },
 };
 
-/** Parse HTR raw data file (.xls) — reads only Customer Code, Size & Type, ActIn, DtmIn */
-function parseHTRFile(sheet: XLSX.WorkSheet): DailyMovementRecord[] {
-  const json: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
-  if (json.length < 2) return [];
+type MovementDirection = "in" | "out";
+type ParsedMovementRecord = {
+  record: DailyMovementRecord;
+  directions: Set<MovementDirection>;
+};
 
-  // Verify headers — look for "Customer Code", "Size & Type", "ActIn"
-  const headerRow = Object.values(json[0] ?? {}) as unknown[];
-  let colCustomer = -1, colSize = -1, colActIn = -1, colDtmIn = -1;
-  for (let j = 0; j < headerRow.length; j++) {
-    const h = String(headerRow[j] ?? "").toLowerCase();
-    if (h.includes("customer code")) colCustomer = j;
-    if (h.includes("size") && h.includes("type")) colSize = j;
-    if (h.includes("actin")) colActIn = j;
-    if (h.includes("dtm") && h.includes("in")) colDtmIn = j;
-  }
-  // Fallback to known column indices
-  if (colCustomer < 0) colCustomer = 1;
-  if (colSize < 0) colSize = 3;
-  if (colActIn < 0) colActIn = 16;
-  if (colDtmIn < 0) colDtmIn = 11;
-
-  // Aggregate: Map<"date|carrier", DailyMovementRecord>
-  const aggMap = new Map<string, DailyMovementRecord>();
-
-  for (let i = 1; i < json.length; i++) {
-    const vals = Object.values(json[i]) as (string | number)[];
-    const customerCode = String(vals[colCustomer] ?? "").trim().toUpperCase();
-    const sizeType = String(vals[colSize] ?? "").trim().toUpperCase();
-    const actIn = String(vals[colActIn] ?? "").trim().toUpperCase();
-    const dtmIn = vals[colDtmIn];
-
-    if (!customerCode || !sizeType || !actIn) continue;
-
-    // Convert date
-    let dateStr = "";
-    if (typeof dtmIn === "number") {
-      const d = XLSX.SSF.parse_date_code(dtmIn);
-      if (d) dateStr = `${d.y}-${String(d.m).padStart(2, "0")}-${String(d.d).padStart(2, "0")}`;
-    } else if (typeof dtmIn === "string") {
-      // Try to parse from EirInNo-like format: "I20261106112"
-      const match = dtmIn.match(/(\d{4})(\d{2})(\d{2})/);
-      if (match) dateStr = `${match[1]}-${match[2]}-${match[3]}`;
+function parseHTRDate(value: unknown): string | null {
+  if (typeof value === "number") {
+    const date = XLSX.SSF.parse_date_code(value);
+    if (date && date.y > 0 && date.m > 0 && date.d > 0) {
+      return `${date.y}-${String(date.m).padStart(2, "0")}-${String(date.d).padStart(2, "0")}`;
     }
-    if (!dateStr) continue;
+  }
+  if (typeof value === "string") {
+    const match = value.trim().match(/^(\d{4})[-/]?(\d{2})[-/]?(\d{2})(?:\D|$)/);
+    if (match) {
+      const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+      const date = new Date(Date.UTC(year, month - 1, day));
+      if (date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) {
+        return `${match[1]}-${match[2]}-${match[3]}`;
+      }
+    }
+  }
+  return null;
+}
 
-    // Map values
-    const carrier = HTR_CARRIER_MAP[customerCode] ?? customerCode;
+function parseHTRFile(sheet: XLSX.WorkSheet): ParsedMovementRecord[] {
+  const rows: unknown[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+  if (rows.length < 2) return [];
+
+  const headers = rows[0].map(value => String(value ?? "").toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const customerColumn = headers.indexOf("customercode");
+  const sizeColumn = headers.indexOf("sizetype");
+  const directionColumns = (["in", "out"] as const).flatMap(dir => {
+    const activityColumn = headers.indexOf(`act${dir}`);
+    const dateColumn = headers.indexOf(`dtm${dir}`);
+    if (activityColumn < 0) return [];
+    if (dateColumn < 0) throw new Error(`Kolom Dtm ${dir.toUpperCase()} tidak ditemukan.`);
+    return [{ dir, activityColumn, dateColumn }];
+  });
+  if (customerColumn < 0 || sizeColumn < 0 || directionColumns.length === 0) {
+    throw new Error("Kolom Customer Code, Size & Type, atau Act In/Act Out tidak ditemukan.");
+  }
+
+  const aggregated = new Map<string, ParsedMovementRecord>();
+  const issues = new Set<string>();
+  for (let rowIndex = 1; rowIndex < rows.length; rowIndex++) {
+    const row = rows[rowIndex];
+    if (row.every(value => String(value ?? "").trim() === "")) continue;
+    const customerCode = String(row[customerColumn] ?? "").trim().toUpperCase();
+    const sizeType = String(row[sizeColumn] ?? "").trim().toUpperCase();
     const containerType = HTR_SIZE_MAP[sizeType];
-    const movement = HTR_ACTIN_MAP[actIn];
-    if (!containerType || !movement) continue;
-
-    // Get or create aggregated record
-    const key = `${dateStr}|${carrier}`;
-    if (!aggMap.has(key)) {
-      aggMap.set(key, {
-        id: `${carrier}-${dateStr}`,
-        date: dateStr,
-        carrier,
-        inImport: { ...ZERO_COUNTS },
-        inOB: { ...ZERO_COUNTS },
-        inOnHire: { ...ZERO_COUNTS },
-        outExport: { ...ZERO_COUNTS },
-        outRepo: { ...ZERO_COUNTS },
-        outFreeUse: { ...ZERO_COUNTS },
-        outOffHire: { ...ZERO_COUNTS },
-        stock: { ...ZERO_COUNTS },
-        openingStock: { ...ZERO_COUNTS },
-      });
+    const carrier = HTR_CARRIER_MAP[customerCode] ?? customerCode;
+    if (!customerCode || !CARRIERS.some(name => name === carrier)) {
+      issues.add(`Customer Code ${customerCode || "(kosong)"}`);
+      continue;
+    }
+    if (!containerType) {
+      issues.add(`Size & Type ${sizeType || "(kosong)"}`);
+      continue;
     }
 
-    // Increment count for this container type + movement
-    const rec = aggMap.get(key)!;
-    rec[movement.field][containerType]++;
+    for (const { dir, activityColumn, dateColumn } of directionColumns) {
+      const activity = String(row[activityColumn] ?? "").trim().toUpperCase();
+      if (!activity) continue;
+      const movement = HTR_ACTIN_MAP[activity];
+      if (!movement || movement.dir !== dir) {
+        issues.add(`Act ${dir.toUpperCase()} ${activity}`);
+        continue;
+      }
+      const date = parseHTRDate(row[dateColumn]);
+      if (!date) {
+        issues.add(`Dtm ${dir.toUpperCase()} baris ${rowIndex + 1}`);
+        continue;
+      }
+      const key = `${date}|${carrier}`;
+      let parsed = aggregated.get(key);
+      if (!parsed) {
+        parsed = {
+          record: {
+            id: `${carrier}-${date}`, date, carrier,
+            inImport: { ...ZERO_COUNTS }, inOB: { ...ZERO_COUNTS }, inOnHire: { ...ZERO_COUNTS },
+            outExport: { ...ZERO_COUNTS }, outRepo: { ...ZERO_COUNTS },
+            outFreeUse: { ...ZERO_COUNTS }, outOffHire: { ...ZERO_COUNTS },
+            stock: { ...ZERO_COUNTS }, openingStock: { ...ZERO_COUNTS },
+          },
+          directions: new Set(),
+        };
+        aggregated.set(key, parsed);
+      }
+      parsed.directions.add(dir);
+      parsed.record[movement.field][containerType]++;
+    }
   }
+  if (issues.size > 0) {
+    throw new Error(`Data HTR tidak dapat diproses: ${[...issues].join(", ")}.`);
+  }
+  return [...aggregated.values()];
+}
 
-  return [...aggMap.values()];
+function mergeMovementDirections(
+  existing: DailyMovementRecord | undefined,
+  incoming: DailyMovementRecord,
+  directions: Set<MovementDirection>,
+): DailyMovementRecord {
+  if (!existing) return incoming;
+  return {
+    ...existing,
+    ...incoming,
+    openingStock: hasContainerCounts(incoming.openingStock) ? incoming.openingStock : existing.openingStock,
+    inImport: directions.has("in") ? incoming.inImport : existing.inImport,
+    inOB: directions.has("in") ? incoming.inOB : existing.inOB,
+    inOnHire: directions.has("in") ? incoming.inOnHire : existing.inOnHire,
+    outExport: directions.has("out") ? incoming.outExport : existing.outExport,
+    outRepo: directions.has("out") ? incoming.outRepo : existing.outRepo,
+    outFreeUse: directions.has("out") ? incoming.outFreeUse : existing.outFreeUse,
+    outOffHire: directions.has("out") ? incoming.outOffHire : existing.outOffHire,
+  };
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -2184,7 +2230,7 @@ export default function DailyMovementClient() {
     for (const r of uploadedRecords) {
       map.set(`${r.date}|${r.carrier}`, { ...r });
     }
-    return [...map.values()];
+    return calculateStockRecords([...map.values()]);
   }, [seedRecords, uploadedRecords]);
 
   // Available months from all data
@@ -2215,7 +2261,7 @@ export default function DailyMovementClient() {
   }, [monthRecords, selectedCarrier]);
 
   // Get dates and latest date info (within filtered month)
-  const dates = useMemo(() => [...new Set(monthRecords.map(r => r.date))].sort((a, b) => b.localeCompare(a)), [monthRecords]);
+  const dates = useMemo(() => [...new Set(rows.map(r => r.date))].sort((a, b) => b.localeCompare(a)), [rows]);
   const latestDate = dates[0] ?? "";
   const latestRow = rows.find(r => r.date === latestDate);
 
@@ -2225,13 +2271,10 @@ export default function DailyMovementClient() {
       monthRecords
         .filter(r => {
           // Only include carrier if it has any in/out activity OR opening stock
-          const hasActivity =
-            r.inImport["20"] || r.inImport["40GP"] || r.inImport["40HC"] || r.inImport["40HR"] || r.inImport["45"] ||
-            r.inOB["20"] || r.inOB["40HC"] ||
-            r.outExport["20"] || r.outExport["40GP"] || r.outExport["40HC"] || r.outExport["40HR"] || r.outExport["45"] ||
-            r.outRepo["20"] || r.outRepo["40GP"] || r.outRepo["40HC"] ||
-            r.openingStock["20"] || r.openingStock["40GP"] || r.openingStock["40HC"] || r.openingStock["40HR"] || r.openingStock["45"];
-          return hasActivity;
+          return [
+            r.inImport, r.inOB, r.inOnHire,
+            r.outExport, r.outRepo, r.outFreeUse, r.outOffHire, r.openingStock,
+          ].some(hasContainerCounts);
         })
         .map(r => r.carrier)
     );
@@ -2260,7 +2303,7 @@ export default function DailyMovementClient() {
       try {
         const data = new Uint8Array(e.target!.result as ArrayBuffer);
         const wb = XLSX.read(data, { type: "array", cellDates: false });
-        const newRecords: DailyMovementRecord[] = [];
+        const parsedRecords: ParsedMovementRecord[] = [];
 
         // Check if this is HTR raw data (has a "Report" sheet with "Customer Code" header)
         const firstSheetName = wb.SheetNames[0];
@@ -2276,20 +2319,38 @@ export default function DailyMovementClient() {
           // HTR raw data format — parse all sheets (usually just one "Report" sheet)
           for (const sheetName of wb.SheetNames) {
             const parsed = parseHTRFile(wb.Sheets[sheetName]);
-            if (parsed.length > 0) newRecords.push(...parsed);
+            parsedRecords.push(...parsed);
           }
         } else {
           // Template format — parse per-carrier sheets
           for (const sheetName of wb.SheetNames) {
             if (/summary/i.test(sheetName)) continue;
             const parsed = parseCarrierSheet(wb.Sheets[sheetName], sheetName);
-            if (parsed.length > 0) newRecords.push(...parsed);
+            parsedRecords.push(...parsed.map(record => ({
+              record,
+              directions: new Set<MovementDirection>(["in", "out"]),
+            })));
           }
         }
 
-        if (newRecords.length === 0) {
+        if (parsedRecords.length === 0) {
           setUploadError("Tidak ada data yang dapat dibaca. Pastikan file sesuai format HTR atau template SMRT.");
           return;
+        }
+
+        const aggregated = new Map<string, ParsedMovementRecord>();
+        for (const parsed of parsedRecords) {
+          const { record, directions } = parsed;
+          const key = `${record.date}|${record.carrier}`;
+          const previous = aggregated.get(key);
+          if (!previous || !isHTRRaw) {
+            aggregated.set(key, parsed);
+            continue;
+          }
+          for (const field of ["inImport", "inOB", "inOnHire", "outExport", "outRepo", "outFreeUse", "outOffHire"] as const) {
+            previous.record[field] = addCounts(previous.record[field], record[field]);
+          }
+          for (const direction of directions) previous.directions.add(direction);
         }
 
         if (isHTRRaw) {
@@ -2297,35 +2358,41 @@ export default function DailyMovementClient() {
           for (const record of seedRecords) {
             if (!openingByCarrier.has(record.carrier)) openingByCarrier.set(record.carrier, record.openingStock);
           }
-          for (const record of newRecords) {
+          for (const { record } of aggregated.values()) {
             if (!hasContainerCounts(record.openingStock)) {
               record.openingStock = { ...(openingByCarrier.get(record.carrier) ?? ZERO_COUNTS) };
             }
           }
         }
-        const uploadedRecordsWithStock = calculateStockRecords(newRecords);
 
-        // Merge uploaded data with existing uploaded records (by date|carrier)
+        // Replace the uploaded direction only; keep the other direction for the same date and carrier.
         setUploadedRecords(prev => {
           const map = new Map<string, DailyMovementRecord>();
+          const seedByKey = new Map(seedRecords.map(record => [`${record.date}|${record.carrier}`, record]));
           for (const r of prev) map.set(`${r.date}|${r.carrier}`, { ...r });
-          for (const r of uploadedRecordsWithStock) map.set(`${r.date}|${r.carrier}`, { ...r });
+          for (const [key, { record, directions }] of aggregated) {
+            map.set(key, mergeMovementDirections(map.get(key) ?? seedByKey.get(key), record, directions));
+          }
           return [...map.values()];
         });
 
         // Auto-switch to the month of the uploaded data
-        if (uploadedRecordsWithStock[0]?.date) {
-          const uploadedMonth = uploadedRecordsWithStock[0].date.substring(0, 7);
+        const latestUploadedDate = [...aggregated.values()].reduce(
+          (latest, { record }) => record.date > latest ? record.date : latest, "",
+        );
+        if (latestUploadedDate) {
+          const uploadedMonth = latestUploadedDate.substring(0, 7);
           setSelectedMonth(uploadedMonth);
         }
 
         setUploadedFileNames(prev => [...prev, file.name]);
         setUploadError(null);
         setShowUpload(false);
-      } catch {
-        setUploadError("Gagal membaca file. Pastikan file tidak rusak.");
+      } catch (error) {
+        setUploadError(error instanceof Error ? error.message : "Gagal membaca file. Pastikan file tidak rusak.");
       }
     };
+    reader.onerror = () => setUploadError("Gagal membaca file. Silakan coba lagi.");
     reader.readAsArrayBuffer(file);
   }, [seedRecords]);
 
@@ -2439,7 +2506,10 @@ export default function DailyMovementClient() {
             <div className="text-center">
               <p className="text-sm font-medium text-[#1a3353]">Upload Daily Movement Data</p>
               <p className="text-xs text-gray-400 mt-1">Klik untuk pilih file Excel (.xlsx / .xls)</p>
-              <p className="text-[11px] text-gray-300 mt-0.5">HTR raw data atau template SMRT — auto-merge dengan data utama sesuai tanggal</p>
+              <p className="text-[11px] text-gray-500 mt-0.5">
+                HTR IN/OUT atau template SMRT. Upload ulang mengganti arah yang sama untuk tanggal dan carrier yang sama.
+                Data upload masih sementara dan akan hilang saat halaman dimuat ulang.
+              </p>
             </div>
             <input
               ref={fileInputRef}
