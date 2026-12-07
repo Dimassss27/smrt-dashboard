@@ -55,6 +55,40 @@ const ROLE_LABELS: Record<string, string> = {
   repair: "Repair", hrmanagement: "HR Management", it: "IT", surveyor: "Surveyor",
 };
 
+type ChatMsg = { role: "user" | "assistant"; content: string };
+
+// Kuota gratis Groq ~8000 token/menit (input + output); ~3 karakter per token sebagai perkiraan aman.
+const REQUEST_CHAR_BUDGET = 15000;
+const MIN_MESSAGE_BUDGET = 4000;
+const MAX_OUTPUT_TOKENS = 1500;
+const FILE_BLOCK = /\n\n---\n📎[\s\S]*?\n---/g;
+
+// File lampiran hanya dikirim pada pesan terakhir; riwayat lama dipangkas dari yang tertua.
+function fitToBudget(messages: ChatMsg[], budget: number): ChatMsg[] {
+  const lastIdx = messages.length - 1;
+  const slim = messages.map((m, i) =>
+    i === lastIdx ? m : { ...m, content: m.content.replace(FILE_BLOCK, "\n[file lampiran lama dihapus dari konteks]") }
+  );
+  let used = 0;
+  const kept: ChatMsg[] = [];
+  for (let i = slim.length - 1; i >= 0; i--) {
+    const m = slim[i];
+    if (i === lastIdx) {
+      const content = m.content.length > budget
+        ? m.content.slice(0, budget) + "\n[...dipotong karena terlalu panjang]"
+        : m.content;
+      kept.unshift({ ...m, content });
+      used += content.length;
+      continue;
+    }
+    if (used + m.content.length > budget) break;
+    kept.unshift(m);
+    used += m.content.length;
+  }
+  while (kept.length > 1 && kept[0].role !== "user") kept.shift();
+  return kept;
+}
+
 type Counts = Record<string, unknown>;
 function sumCounts(c: unknown): number {
   if (!c || typeof c !== "object") return 0;
@@ -76,13 +110,13 @@ async function getDailyMovementContext(): Promise<string> {
         map.set(key, acc);
       }
     }
-    const dates = [...byDate.keys()].sort().slice(-31);
+    const dates = [...byDate.keys()].sort().slice(-14);
     const line = (k: string, v: Record<string, number>) =>
       `${k}: ` + fields.map(f => `${f}=${v[f] ?? 0}`).join(", ");
-    return `\n\nDATA DAILY MOVEMENT (database, total semua carrier & ukuran; IN = inImport/inOB/inOnHire, OUT = outExport/outRepo/outFreeUse/outOffHire):\nPer tanggal (maks 31 hari terakhir):\n` +
+    return `\n\nDATA DAILY MOVEMENT (database, total semua carrier & ukuran; IN = inImport/inOB/inOnHire, OUT = outExport/outRepo/outFreeUse/outOffHire):\nPer tanggal (maks 14 hari terakhir):\n` +
       dates.map(d => line(d, byDate.get(d)!)).join("\n") +
       `\n\nTotal per carrier (seluruh periode):\n` +
-      [...byCarrier.entries()].map(([k, v]) => line(k, v)).join("\n") +
+      [...byCarrier.entries()].slice(0, 15).map(([k, v]) => line(k, v)).join("\n") +
       `\n\nGunakan data ini bila user bertanya tentang Daily Movement. Jangan mengarang angka di luar data.`;
   } catch {
     return "";
@@ -155,10 +189,13 @@ export async function POST(req: Request) {
     (await getDailyMovementContext()) +
     "\n\nREMINDER: Reply in the same language as the user's latest message (English message -> English reply; Indonesian message -> Indonesian reply).";
 
+  const trimmed = fitToBudget(messages, Math.max(MIN_MESSAGE_BUDGET, REQUEST_CHAR_BUDGET - system.length));
+
   const result = streamText({
     model,
     system,
-    messages,
+    messages: trimmed,
+    maxTokens: MAX_OUTPUT_TOKENS,
     maxRetries: 1,
   });
 
