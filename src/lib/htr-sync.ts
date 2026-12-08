@@ -168,6 +168,7 @@ function mapRows(rows: HtrRow[], direction: Direction, date: string): SyncItem[]
   const aggregated = new Map<string, SyncItem>();
   const issues = new Set<string>();
   for (const row of rows) {
+    if (direction === "out" && !datePart(row.GetOutDate)) continue;
     const rawCarrier = String(row.CarrierCode ?? row.CntrOwerCode ?? "").trim().toUpperCase();
     const carrier = mapCarrier(rawCarrier);
     const size = `${String(row.CntrSize ?? "").trim()}${String(row.CntrType ?? "").trim().toUpperCase()}`
@@ -175,6 +176,8 @@ function mapRows(rows: HtrRow[], direction: Direction, date: string): SyncItem[]
     const normalizedSize = canonicalCode(size);
     const containerType = normalizedSize === "400H"
       ? "40HC"
+      : normalizedSize === "40OH"
+        ? "40HR"
       : sizeMap[size] ?? sizeMap[normalizedSize];
     const reason = String(direction === "in" ? row.GetInReason : row.GetOutReason).trim().toUpperCase();
     const reasonValue = String(direction === "in" ? row.GetInReasonValue : row.GetOutReasonValue).trim().toUpperCase();
@@ -185,6 +188,8 @@ function mapRows(rows: HtrRow[], direction: Direction, date: string): SyncItem[]
     } else if (!containerType) {
       issues.add(
         `container size=${JSON.stringify(row.CntrSize)} type=${JSON.stringify(row.CntrType)}`
+        + ` reasonIn=${JSON.stringify(row.GetInReason)} reasonOut=${JSON.stringify(row.GetOutReason)}`
+        + ` dateIn=${JSON.stringify(row.GetInDate)} dateOut=${JSON.stringify(row.GetOutDate)}`
         + ` -> ${normalizedSize || "(kosong)"}`,
       );
     }
