@@ -102,3 +102,32 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Automatic HTR backup
+
+Daily Movement menyediakan `POST /api/daily-movement/sync`. Endpoint ini
+mengambil data IN dan OUT dari HTR, lalu melakukan upsert untuk tanggal yang
+diminta. Konfigurasikan request API di `.env.local`; jangan commit nilai
+header atau token:
+
+```env
+HTR_API_URL="http://jkt.smartidlogistics.com/Api/api/TCntrTask/CntrTaskWithTotalQuery"
+HTR_API_METHOD="POST"
+HTR_TIMEZONE="Asia/Jakarta"
+HTR_SYNC_SECRET="isi-secret-random-minimal-32-karakter"
+HTR_API_HEADERS='{"Authorization":"Bearer <token>"}'
+HTR_INBOUND_QUERY='{}'
+HTR_OUTBOUND_QUERY='{}'
+# Body Inbound/Outbound sudah memiliki default sesuai request HTR.
+# Isi hanya jika request HTR Anda membutuhkan field tambahan.
+```
+
+Sesuaikan body/query dengan request yang terlihat di Network pada halaman HTR.
+Placeholder `{date}` diganti otomatis dengan `YYYY-MM-DD`. Jalankan endpoint
+ini melalui Windows Task Scheduler setiap pukul 00:00:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/daily-movement/sync" -Headers @{ Authorization = "Bearer $env:HTR_SYNC_SECRET" }
+```
+
+Uji manual dengan body `{"date":"2026-12-07"}` sebelum mengaktifkan jadwal.
