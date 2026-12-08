@@ -123,11 +123,15 @@ HTR_OUTBOUND_QUERY='{}'
 ```
 
 Sesuaikan body/query dengan request yang terlihat di Network pada halaman HTR.
-Placeholder `{date}` diganti otomatis dengan `YYYY-MM-DD`. Jalankan endpoint
-ini melalui Windows Task Scheduler setiap pukul 00:00:
+Placeholder `{date}` diganti otomatis dengan `YYYY-MM-DD`. Saat server Next.js
+berjalan, scheduler internal akan memanggil sinkronisasi otomatis setiap pukul
+00:00 sesuai `HTR_TIMEZONE`.
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/daily-movement/sync" -Headers @{ Authorization = "Bearer $env:HTR_SYNC_SECRET" }
 ```
 
-Uji manual dengan body `{"date":"2026-12-07"}` sebelum mengaktifkan jadwal.
+Perintah tersebut hanya untuk uji manual dengan body `{"date":"2026-12-07"}`.
+Jalankan `npm run start` dan biarkan aplikasi tetap hidup; Windows Task
+Scheduler tidak diperlukan. Set `HTR_SCHEDULER_ENABLED="false"` jika scheduler
+internal ingin dimatikan.
