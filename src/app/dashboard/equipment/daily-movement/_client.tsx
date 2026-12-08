@@ -1437,9 +1437,6 @@ async function exportToExcel(
     : records.filter(record => record.carrier === carrierFilter);
   const period = periodRecords[0]?.date.slice(0, 7) ?? sourceRecords[0]?.date.slice(0, 7) ?? "";
   if (!period) throw new Error("Tidak ada data untuk diekspor.");
-  if (sourceRecords.some(record => !/^2026-(0[1-9]|1[01])-\d{2}$/.test(record.date))) {
-    throw new Error("Template Excel saat ini mendukung periode Januari–November 2026.");
-  }
   const knownCarriers = new Set(TEMPLATE_CARRIERS);
   const unknownCarriers = [...new Set(sourceRecords.map(record => record.carrier))]
     .filter(carrier => !knownCarriers.has(carrier));
@@ -2275,21 +2272,10 @@ export default function DailyMovementClient() {
   const latestDate = dates[0] ?? "";
   const latestRow = rows.find(r => r.date === latestDate);
 
-  // Active carriers in filtered data — only show if they have any movement
+  // Keep the carrier selector aligned with the fixed template tabs every month.
   const activeCarriers = useMemo(() => {
-    const set = new Set(
-      monthRecords
-        .filter(r => {
-          // Only include carrier if it has any in/out activity OR opening stock
-          return [
-            r.inImport, r.inOB, r.inOnHire,
-            r.outExport, r.outRepo, r.outFreeUse, r.outOffHire, r.openingStock,
-          ].some(hasContainerCounts);
-        })
-        .map(r => r.carrier)
-    );
-    return CARRIERS.filter(c => set.has(c));
-  }, [monthRecords]);
+    return [...CARRIERS];
+  }, []);
 
   // KPI calculations
   const kpis = useMemo(() => {

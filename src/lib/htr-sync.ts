@@ -32,10 +32,10 @@ type SyncItem = {
 const carrierMap: Record<string, string> = {
   SIT: "SITC", "CMA CGM": "CMA", ASL: "ASL", SNG: "SNG", SLL: "SAFETRANS",
   LXPI: "LX", LKA: "LKA", TCLC: "TCLC", HGL: "HGL", INF: "INF", WINFAST: "WINFAST",
-  SLA: "SLA", UFC: "UFC", "SITC COWIN": "SITC COWIN", MAP: "MAP", BSL: "BSL",
-  QINGDAO: "QINGDAO HLT", YASUDA: "YASUDA", SQIL: "SQIL", JCCL: "JCCL", MTSN: "MTSN",
-  VSB: "VSB", HGCL: "HGCL", WHL: "WHL", FCL: "FCL", ICON: "ICON", VAST: "VAST",
-  LX: "LX", MUSKAN: "MUSKAN", MAXON: "MAXON", CARU: "CARU", FDL: "FDL", OZTL: "OZTL",
+  SLA: "SLA", UFC: "UFC", "SITC COWIN": "SITC COWIN", "WIN-F": "WINFAST", MAP: "MAP", BSL: "BSL",
+  QINGDAO: "QINGDAO HLT", HLT: "QINGDAO HLT", YASUDA: "YASUDA", SQIL: "SQIL", JCCL: "JCCL", MTSN: "MTSN",
+  VSB: "VSB", "VSB&": "VSB", "VSB&B": "VSB", HGCL: "HGCL", WHL: "WHL", FCL: "FCL", ICON: "ICON", VAST: "VAST",
+  LX: "LX", MUSKAN: "MUSKAN", MAXON: "MAXON", MXN: "MAXON", CARU: "CARU", FDL: "FDL", OZTL: "OZTL",
   TSLINE: "TSLINE", HKML: "HKML", SEALEAD: "SEALEAD", MOHILL: "MHL", CAI: "CAI",
   TIL: "TIL", TGL: "TGL", NOBEL: "NOBEL", MWN: "MWN", KCA: "KCA", CULINES: "CULINES",
   SGMW: "SGMW", EW: "EW", APL: "APL",
@@ -43,15 +43,32 @@ const carrierMap: Record<string, string> = {
 
 const sizeMap: Record<string, keyof ContainerCounts> = {
   "20GP": "20", "20RF": "20", "20OT": "20", "40GP": "40GP", "40HC": "40HC",
-  "40HR": "40HR", "40FR": "40HR", "40FH": "40HR", "40OT": "40HR", "45HC": "45", "45GP": "45",
+  "40HR": "40HR", "40FR": "40HR", "40FH": "40HR", "40OT": "40HR", "400H": "40HC", "45HC": "45", "45GP": "45",
 };
 
 const activityMap: Record<string, MovementField> = {
-  IM: "inImport", IMPORT: "inImport", OB: "inOB", ON: "inOnHire", ONHIRE: "inOnHire",
+  IM: "inImport", IMPORT: "inImport", OB: "inOB", ON: "inOnHire", OH: "inOnHire", ONHIRE: "inOnHire",
+  RPI: "inOB", REPOIN: "inOB",
   EX: "outExport", EXP: "outExport", EXPORT: "outExport", REPO: "outRepo", RE: "outRepo",
   RPO: "outRepo", FU: "outFreeUse", FREEUSE: "outFreeUse", FREE: "outFreeUse",
-  FRE: "outFreeUse", OFF: "outOffHire", OFFHIRE: "outOffHire",
+  FRE: "outFreeUse", OFF: "outOffHire", OFH: "outOffHire", OFHIRE: "outOffHire", OFFHIRE: "outOffHire",
 };
+
+function canonicalCode(value: string): string {
+  return value.normalize("NFKC").replace(/[^A-Z0-9]/gi, "").toUpperCase();
+}
+
+function mapCarrier(value: string): string {
+  const exact = carrierMap[value];
+  if (exact) return exact;
+
+  const canonical = canonicalCode(value);
+  const alias = Object.entries(carrierMap).find(([key]) => canonicalCode(key) === canonical)?.[1];
+  if (alias) return alias;
+  if (canonical.startsWith("VSB")) return "VSB";
+
+  return CARRIERS.find(item => canonicalCode(item) === canonical) ?? value;
+}
 
 function isValidDate(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
@@ -109,10 +126,16 @@ async function requestHtr(direction: Direction, date: string): Promise<HtrRow[]>
   for (const [key, value] of Object.entries(replaceDate(query, date) as Record<string, unknown>)) {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
   }
-  const headers = { "Content-Type": "application/json", ...configuredJson("HTR_API_HEADERS") };
-  const bodyConfig = process.env[direction === "in" ? "HTR_INBOUND_BODY" : "HTR_OUTBOUND_BODY"]
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  for (const [key, value] of Object.entries(configuredJson("HTR_API_HEADERS"))) {
+    if (typeof value === "string") headers[key] = value;
+  }
+  const apiToken = process.env.HTR_API_TOKEN?.trim();
+  if (apiToken) headers[process.env.HTR_API_TOKEN_HEADER?.trim() || "token"] = apiToken;
+  const bodyOverride = process.env[direction === "in" ? "HTR_INBOUND_BODY" : "HTR_OUTBOUND_BODY"]
     ? configuredJson(direction === "in" ? "HTR_INBOUND_BODY" : "HTR_OUTBOUND_BODY")
-    : defaultBody(direction, date);
+    : {};
+  const bodyConfig = { ...defaultBody(direction, date), ...replaceDate(bodyOverride, date) as Record<string, unknown> };
   const response = await fetch(url, {
     method,
     headers,
@@ -126,7 +149,18 @@ async function requestHtr(direction: Direction, date: string): Promise<HtrRow[]>
     : payload && typeof payload === "object" && "data" in payload
       ? (payload as { data?: unknown }).data
       : null;
-  if (!Array.isArray(data)) throw new Error(`Respons HTR ${direction.toUpperCase()} tidak memiliki Data.data berupa array.`);
+  if (!Array.isArray(data)) {
+    const root = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const nested = root.Data && typeof root.Data === "object" ? root.Data as Record<string, unknown> : {};
+    const messages = [root.Code, root.Message, root.Msg, nested.Code, nested.Message, nested.Msg]
+      .filter(value => typeof value === "string" && value.trim())
+      .join(" | ");
+    const keys = Object.keys(root).join(", ");
+    throw new Error(
+      `Respons HTR ${direction.toUpperCase()} tidak memiliki Data.data berupa array.`
+      + ` Keys: ${keys || "(kosong)"}. ${messages ? `Pesan HTR: ${messages}` : ""}`,
+    );
+  }
   return data as HtrRow[];
 }
 
@@ -135,15 +169,25 @@ function mapRows(rows: HtrRow[], direction: Direction, date: string): SyncItem[]
   const issues = new Set<string>();
   for (const row of rows) {
     const rawCarrier = String(row.CarrierCode ?? row.CntrOwerCode ?? "").trim().toUpperCase();
-    const carrier = carrierMap[rawCarrier] ?? rawCarrier;
-    const size = `${String(row.CntrSize ?? "").trim()}${String(row.CntrType ?? "").trim().toUpperCase()}`;
-    const containerType = sizeMap[size];
+    const carrier = mapCarrier(rawCarrier);
+    const size = `${String(row.CntrSize ?? "").trim()}${String(row.CntrType ?? "").trim().toUpperCase()}`
+      .replace(/[^A-Z0-9]/g, "");
+    const normalizedSize = canonicalCode(size);
+    const containerType = normalizedSize === "400H"
+      ? "40HC"
+      : sizeMap[size] ?? sizeMap[normalizedSize];
     const reason = String(direction === "in" ? row.GetInReason : row.GetOutReason).trim().toUpperCase();
     const reasonValue = String(direction === "in" ? row.GetInReasonValue : row.GetOutReasonValue).trim().toUpperCase();
     const field = activityMap[reason] ?? activityMap[reasonValue];
     const rowDate = datePart(direction === "in" ? row.GetInDate : row.GetOutDate);
-    if (!CARRIERS.includes(carrier as (typeof CARRIERS)[number])) issues.add(`carrier ${rawCarrier || "(kosong)"}`);
-    else if (!containerType) issues.add(`container ${size || "(kosong)"}`);
+    if (!CARRIERS.includes(carrier as (typeof CARRIERS)[number])) {
+      issues.add(`carrier ${rawCarrier || "(kosong)"} -> ${carrier || "(kosong)"}`);
+    } else if (!containerType) {
+      issues.add(
+        `container size=${JSON.stringify(row.CntrSize)} type=${JSON.stringify(row.CntrType)}`
+        + ` -> ${normalizedSize || "(kosong)"}`,
+      );
+    }
     else if (!field || (direction === "in" && !IN_FIELDS.includes(field as (typeof IN_FIELDS)[number]))
       || (direction === "out" && !OUT_FIELDS.includes(field as (typeof OUT_FIELDS)[number]))) {
       issues.add(`${direction} activity ${reason || reasonValue || "(kosong)"}`);
