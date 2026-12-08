@@ -135,3 +135,36 @@ Perintah tersebut hanya untuk uji manual dengan body `{"date":"2026-12-07"}`.
 Jalankan `npm run start` dan biarkan aplikasi tetap hidup; Windows Task
 Scheduler tidak diperlukan. Set `HTR_SCHEDULER_ENABLED="false"` jika scheduler
 internal ingin dimatikan.
+
+### Daily Movement email via SMTP
+
+Set konfigurasi berikut di `.env.local`. Password SMTP jangan dikirim atau
+di-commit ke repository:
+
+```env
+SMTP_HOST="smtp.office365.com"
+SMTP_PORT="587"
+SMTP_SECURE="false"
+SMTP_USER="Dimas@smartidlogistics.com"
+SMTP_PASSWORD="isi-password-atau-app-password"
+SMTP_FROM="Dimas@smartidlogistics.com"
+SMTP_TO="ali@smartidlogistics.com"
+SMTP_CC=""
+SMTP_SUBJECT="Daily Movement Report - {date}"
+```
+
+Pada pukul 00:00 aplikasi mengambil dan menyimpan data hari sebelumnya. Pada
+pukul 07:00 aplikasi membuat file Excel dari data tersebut dan mengirimkannya
+melalui SMTP ke `SMTP_TO`. Aplikasi harus tetap berjalan; restart aplikasi
+setelah mengubah `.env.local`.
+
+Untuk tes tanpa menunggu jadwal, panggil endpoint berikut dengan tanggal yang
+sudah ada di database:
+
+```powershell
+Invoke-RestMethod -Method Post `
+  -Uri "http://localhost:3000/api/daily-movement/email" `
+  -Headers @{ Authorization = ("Bearer " + $env:HTR_SYNC_SECRET) } `
+  -Body '{"date":"2026-12-07"}' `
+  -ContentType "application/json"
+```
