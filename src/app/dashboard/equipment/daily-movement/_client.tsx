@@ -2234,6 +2234,27 @@ export default function DailyMovementClient() {
     void refreshDatabase();
   }, [refreshDatabase]);
 
+  useEffect(() => {
+    const refreshSilently = () => {
+      if (document.visibilityState !== "visible" || savingUpload) return;
+      void loadDatabase()
+        .then(records => {
+          setUploadedRecords(records);
+          setDatabaseReady(true);
+          setDatabaseError(null);
+        })
+        .catch(error => {
+          console.error("Failed to refresh daily movement data", error);
+        });
+    };
+    const interval = window.setInterval(refreshSilently, 30_000);
+    window.addEventListener("focus", refreshSilently);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshSilently);
+    };
+  }, [loadDatabase, savingUpload]);
+
   const allRecords = useMemo(
     () => calculateStockRecords(uploadedRecords),
     [uploadedRecords],

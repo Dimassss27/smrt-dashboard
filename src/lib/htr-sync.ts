@@ -38,7 +38,7 @@ const carrierMap: Record<string, string> = {
   LX: "LX", MUSKAN: "MUSKAN", MAXON: "MAXON", MXN: "MAXON", CARU: "CARU", FDL: "FDL", OZTL: "OZTL",
   TSLINE: "TSLINE", HKML: "HKML", SEALEAD: "SEALEAD", MOHILL: "MHL", CAI: "CAI",
   TIL: "TIL", TGL: "TGL", NOBEL: "NOBEL", MWN: "MWN", KCA: "KCA", CULINES: "CULINES",
-  SGMW: "SGMW", EW: "EW", APL: "APL",
+  SGMW: "SGMW", EW: "EW", APL: "APL", CUL: "CULINES",
 };
 
 const sizeMap: Record<string, keyof ContainerCounts> = {
