@@ -33,7 +33,7 @@ const types = loadTypescript("src/types/index.ts", {});
 const client = loadTypescript(
   "src/app/dashboard/equipment/daily-movement/_client.tsx",
   { "@/types": types },
-  "\nexport { parseHTRFile, calculateStockRecords, buildTableRows, buildCalendarRecords, exportToExcel };",
+  "\nexport { parseHTRFile, calculateStockRecords, buildTableRows, buildCalendarRecords, exportToExcel, buildSummaryMovementPreview, buildSummaryDetailsPreview };",
 );
 
 function database() {
@@ -174,6 +174,42 @@ test("Excel export includes month-to-date totals and REPO IN in monthly summary"
     URL.createObjectURL = OriginalCreateObjectURL;
     URL.revokeObjectURL = OriginalRevokeObjectURL;
   }
+});
+
+test("dashboard summary previews aggregate selected-month movement and details", () => {
+  const record = {
+    id: "SITC-2026-12-09",
+    date: "2026-12-09",
+    carrier: "SITC",
+    ...counts(),
+    stock: { ...zero, "20": 6 },
+    openingStock: { ...zero },
+  };
+  record.inImport["20"] = 2;
+  record.inOB["40HC"] = 1;
+  record.inOnHire["45"] = 1;
+  record.outExport["20"] = 1;
+  record.outRepo["40GP"] = 1;
+  record.outFreeUse["45"] = 1;
+  record.outOffHire["40HC"] = 1;
+
+  const movement = client.buildSummaryMovementPreview([record], "ALL");
+  const sitcMovement = movement.find(row => row.carrier === "SITC");
+  const movementTotal = movement.find(row => row.carrier === "TOTAL");
+  assert.deepEqual(sitcMovement.groups[0], { incoming: [2, 0, 0], outgoing: [1, 0, 0] });
+  assert.deepEqual(sitcMovement.groups[1], { incoming: [0, 1, 0], outgoing: [0, 1, 0] });
+  assert.deepEqual(sitcMovement.groups[3].outgoing, [0, 0, 1]);
+  assert.deepEqual(movementTotal.groups[4], { incoming: [2, 1, 1], outgoing: [1, 2, 1] });
+
+  const details = client.buildSummaryDetailsPreview([record], "ALL");
+  const sitcDetails = details.find(row => row.carrier === "SITC");
+  const detailsTotal = details.find(row => row.carrier === "TOTAL MOVEMENT");
+  assert.equal(sitcDetails.values[0], 2);
+  assert.equal(sitcDetails.values[7], 1);
+  assert.equal(sitcDetails.values[14], 1);
+  assert.equal(sitcDetails.values[31], 1);
+  assert.equal(sitcDetails.values[46], 6);
+  assert.equal(detailsTotal.values[38], 4);
 });
 
 test("save, reload, repeat and opposite directions preserve data", async () => {

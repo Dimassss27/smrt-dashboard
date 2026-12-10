@@ -1729,6 +1729,128 @@ const TEMPLATE_CARRIERS = [
   "CULINES", "NOBEL", "SGMW", "EW",
 ];
 
+const SUMMARY_PREVIEW_GROUPS: {
+  label: string;
+  inFields: readonly MovementField[];
+  outFields: readonly MovementField[];
+}[] = [
+  { label: "LOLO", inFields: ["inImport"], outFields: ["outExport"] },
+  { label: "REPO", inFields: ["inOB"], outFields: ["outRepo"] },
+  { label: "ONHIRE / OFFHIRE", inFields: ["inOnHire"], outFields: ["outOffHire"] },
+  { label: "FREE USE", inFields: [], outFields: ["outFreeUse"] },
+  {
+    label: "TOTAL IN / OUT",
+    inFields: ["inImport", "inOB", "inOnHire"],
+    outFields: ["outExport", "outRepo", "outFreeUse", "outOffHire"],
+  },
+];
+
+const SUMMARY_PREVIEW_CARRIERS = [
+  { label: "SITC", carrier: "SITC" }, { label: "CMA", carrier: "CMA" },
+  { label: "HGL", carrier: "HGL" }, { label: "INFINITY", carrier: "INF" },
+  { label: "ASL", carrier: "ASL" }, { label: "WINFAST", carrier: "WINFAST" },
+  { label: "SLA", carrier: "SLA" }, { label: "UFC", carrier: "UFC" },
+  { label: "SITC COWIN", carrier: "SITC COWIN" }, { label: "MAP", carrier: "MAP" },
+  { label: "BSL", carrier: "BSL" }, { label: "QINGDAO", carrier: "QINGDAO HLT" },
+  { label: "YASUDA", carrier: "YASUDA" }, { label: "SQIL", carrier: "SQIL" },
+  { label: "JCCL", carrier: "JCCL" }, { label: "MTSN", carrier: "MTSN" },
+  { label: "VSB", carrier: "VSB" }, { label: "HGCL", carrier: "HGCL" },
+  { label: "WHL", carrier: "WHL" }, { label: "FCL", carrier: "FCL" },
+  { label: "SNG", carrier: "SNG" }, { label: "ICON", carrier: "ICON" },
+  { label: "VAST", carrier: "VAST" }, { label: "LX PANTOS", carrier: "LX" },
+  { label: "SAFETRANS", carrier: "SAFETRANS" }, { label: "MUSKAN", carrier: "MUSKAN" },
+  { label: "MAXON", carrier: "MAXON" }, { label: "MWN", carrier: "MWN" },
+  { label: "CARU", carrier: "CARU" }, { label: "FDL", carrier: "FDL" },
+  { label: "OZTL", carrier: "OZTL" }, { label: "TSLINE", carrier: "TSLINE" },
+  { label: "HMKL", carrier: "HKML" }, { label: "LKA", carrier: "LKA" },
+  { label: "KCA-OVP", carrier: "KCA-OVP" }, { label: "SEALEAD", carrier: "SEALEAD" },
+  { label: "MOHILL", carrier: "MHL" }, { label: "CAI", carrier: "CAI" },
+  { label: "TIL", carrier: "TIL" }, { label: "TGL", carrier: "TGL" },
+  { label: "NOBEL", carrier: "NOBEL" }, { label: "KCA", carrier: "KCA" },
+  { label: "CULINES", carrier: "CULINES" }, { label: "SGMW", carrier: "SGMW" },
+  { label: "EW", carrier: "EW" }, { label: "APL", carrier: "APL" },
+  { label: "TCLC", carrier: "TCLC" },
+];
+
+const DETAILS_PREVIEW_GROUPS = [
+  { label: "IMPORT", start: 0, columns: ["20", "40GP", "40HC", "40HR", "45"] },
+  { label: "REPO IN (OB)", start: 5, columns: ["20", "40GP", "40HC", "40HR", "45"] },
+  { label: "ONHIRE", start: 10, columns: ["20", "40GP", "40HC", "40HR", "45"] },
+  { label: "TOTAL IN", start: 15, columns: ["TEU", "BOX"] },
+  { label: "EXPORT", start: 17, columns: ["20", "40GP", "40HC", "40HR", "45"] },
+  { label: "REPO OUT", start: 22, columns: ["20", "40GP", "40HC", "40HR", "45"] },
+  { label: "FREE USE", start: 27, columns: ["20", "40GP", "40HC", "40HR", "45"] },
+  { label: "OFFHIRE", start: 32, columns: ["20", "40GP", "40HC", "40HR", "45"] },
+  { label: "TOTAL OUT", start: 37, columns: ["TEU", "BOX", "IN-OUT"] },
+  { label: "STOCK", start: 40, columns: ["20", "40GP", "40HC", "40HR", "45", "TEU", "BOX"] },
+];
+
+function compactSummaryCounts(counts: ContainerCounts): number[] {
+  return [counts["20"], counts["40GP"] + counts["40HC"] + counts["40HR"], counts["45"]];
+}
+
+function buildSummaryMovementPreview(records: DailyMovementRecord[], carrierFilter: string) {
+  const scopedRecords = carrierFilter === "ALL"
+    ? records
+    : records.filter(record => record.carrier === carrierFilter);
+  const carriers = carrierFilter === "ALL"
+    ? SUMMARY_PREVIEW_CARRIERS
+    : SUMMARY_PREVIEW_CARRIERS.filter(item => item.carrier === carrierFilter);
+  const visibleCarriers = carriers.length ? carriers : [{ label: carrierFilter, carrier: carrierFilter }];
+  const sumFields = (source: DailyMovementRecord[], fields: readonly MovementField[]) => {
+    const total = { ...ZERO_COUNTS };
+    for (const record of source) {
+      for (const field of fields) {
+        for (const type of CONTAINER_TYPES) total[type] += record[field][type];
+      }
+    }
+    return total;
+  };
+  const buildRow = (carrier: string, source: DailyMovementRecord[], displayName = carrier) => ({
+    carrier,
+    displayName,
+    groups: SUMMARY_PREVIEW_GROUPS.map(group => ({
+      incoming: compactSummaryCounts(sumFields(source, group.inFields)),
+      outgoing: compactSummaryCounts(sumFields(source, group.outFields)),
+    })),
+  });
+  return [
+    ...visibleCarriers.map(({ carrier, label }) => buildRow(
+      carrier,
+      scopedRecords.filter(record => record.carrier === carrier),
+      label,
+    )),
+    buildRow("TOTAL", scopedRecords),
+  ];
+}
+
+function buildSummaryDetailsPreview(records: DailyMovementRecord[], carrierFilter: string) {
+  const scopedRecords = carrierFilter === "ALL"
+    ? records
+    : records.filter(record => record.carrier === carrierFilter);
+  const carriers = carrierFilter === "ALL" ? TEMPLATE_CARRIERS : [carrierFilter];
+  const rows = carriers.map(carrier => {
+    const carrierRecords = scopedRecords.filter(record => record.carrier === carrier);
+    const latest = [...carrierRecords].sort((a, b) => b.date.localeCompare(a.date))[0];
+    return {
+      carrier,
+      values: createMovementNumbers(carrierRecords, carrier, latest?.stock ?? { ...ZERO_COUNTS }),
+      isTotal: false,
+    };
+  });
+  const totalStock = { ...ZERO_COUNTS };
+  for (const carrier of carriers) {
+    const latest = scopedRecords
+      .filter(record => record.carrier === carrier)
+      .sort((a, b) => b.date.localeCompare(a.date))[0];
+    if (latest) for (const type of CONTAINER_TYPES) totalStock[type] += latest.stock[type];
+  }
+  return [
+    ...rows,
+    { carrier: "TOTAL MOVEMENT", values: createMovementNumbers(scopedRecords, undefined, totalStock), isTotal: true },
+  ];
+}
+
 async function downloadTemplate(): Promise<void> {
   const response = await fetch("/templates/smrt-daily-movement-template.xlsx");
   if (!response.ok) throw new Error("Template Excel tidak dapat dimuat.");
@@ -2234,6 +2356,7 @@ export default function DailyMovementClient() {
   // Month filter — format "2026-11"
   const [selectedMonth, setSelectedMonth] = useState<string>("");
   const [selectedCarrier, setSelectedCarrier] = useState<string>("ALL");
+  const [previewSheet, setPreviewSheet] = useState<"movement" | "details">("movement");
   const [showUpload, setShowUpload] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -2334,6 +2457,35 @@ export default function DailyMovementClient() {
   const activeCarriers = useMemo(() => {
     return [...CARRIERS];
   }, []);
+
+  const summaryMovementPreview = useMemo(
+    () => buildSummaryMovementPreview(monthRecords, selectedCarrier),
+    [monthRecords, selectedCarrier],
+  );
+  const summaryDetailsPreview = useMemo(
+    () => buildSummaryDetailsPreview(monthRecords, selectedCarrier),
+    [monthRecords, selectedCarrier],
+  );
+  const previewLatestMovementDate = useMemo(() => {
+    const fields: MovementField[] = [
+      "inImport", "inOB", "inOnHire", "outExport", "outRepo", "outFreeUse", "outOffHire",
+    ];
+    return monthRecords.reduce((latest, record) => {
+      const hasMovement = fields.some(field => CONTAINER_TYPES.some(type => record[field][type] !== 0));
+      return hasMovement && record.date > latest ? record.date : latest;
+    }, "");
+  }, [monthRecords]);
+  const summaryMovementCarrierRows = summaryMovementPreview.filter(row => row.carrier !== "TOTAL");
+  const summaryMovementTotal = summaryMovementPreview.find(row => row.carrier === "TOTAL");
+  const summaryPeriodDate = useMemo(() => {
+    if (!selectedMonth) return "";
+    const [year, month] = selectedMonth.split("-").map(Number);
+    const today = new Date();
+    if (year === today.getFullYear() && month === today.getMonth() + 1 && previewLatestMovementDate) {
+      return previewLatestMovementDate;
+    }
+    return `${selectedMonth}-${String(new Date(year, month, 0).getDate()).padStart(2, "0")}`;
+  }, [selectedMonth, previewLatestMovementDate]);
 
   // KPI calculations
   const kpis = useMemo(() => {
@@ -2668,6 +2820,145 @@ export default function DailyMovementClient() {
           icon={Package}
         />
       </div>
+
+      <section className="overflow-hidden rounded-lg border border-gray-200 bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 px-4 py-3">
+          <div>
+            <h2 className="text-sm font-semibold text-[#1a3353]">Preview workbook</h2>
+            <p className="mt-0.5 text-xs text-gray-500">
+              {selectedMonth
+                ? new Date(`${selectedMonth}-01T00:00:00`).toLocaleDateString("id-ID", { month: "long", year: "numeric" })
+                : "Pilih periode"}
+              {previewLatestMovementDate ? ` · Data sampai ${formatDateShort(previewLatestMovementDate)}` : " · Belum ada movement"}
+            </p>
+          </div>
+          <div role="tablist" aria-label="Preview sheet workbook" className="flex items-center gap-1 rounded-md bg-gray-100 p-1">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={previewSheet === "movement"}
+              onClick={() => setPreviewSheet("movement")}
+              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors ${previewSheet === "movement" ? "bg-white text-[#1a3353] shadow-sm" : "text-gray-600 hover:text-gray-900"}`}
+            >
+              Summary-movement
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={previewSheet === "details"}
+              onClick={() => setPreviewSheet("details")}
+              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors ${previewSheet === "details" ? "bg-white text-[#1a3353] shadow-sm" : "text-gray-600 hover:text-gray-900"}`}
+            >
+              SUMMARY-Details
+            </button>
+          </div>
+        </div>
+
+        {previewSheet === "movement" ? (
+          <div role="tabpanel" className="max-h-[520px] space-y-3 overflow-auto p-3">
+            {SUMMARY_PREVIEW_GROUPS.map((group, groupIndex) => {
+              const isFreeUse = group.inFields.length === 0;
+              const total = summaryMovementTotal?.groups[groupIndex];
+              const boxIn = total?.incoming.reduce((sum, value) => sum + value, 0) ?? 0;
+              const boxOut = total?.outgoing.reduce((sum, value) => sum + value, 0) ?? 0;
+              const teuIn = total ? total.incoming[0] + total.incoming[1] * 2 + total.incoming[2] * 2 : 0;
+              const teuOut = total ? total.outgoing[0] + total.outgoing[1] * 2 + total.outgoing[2] * 2 : 0;
+              const totalValues = isFreeUse
+                ? [boxOut, teuOut]
+                : [boxIn, boxOut, boxIn + boxOut, teuIn, teuOut, teuIn + teuOut];
+              const totalLabels = isFreeUse
+                ? ["TOTAL BOX", "TOTAL TEU"]
+                : ["BOX IN", "BOX OUT", "TOTAL BOX", "TEU IN", "TEU OUT", "TOTAL TEU"];
+
+              return (
+                <section key={group.label} className="overflow-hidden rounded border border-gray-200">
+                  <h3 className="border-b border-gray-200 bg-gray-50 px-3 py-2 text-xs font-semibold text-[#1a3353]">{group.label}</h3>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-max border-collapse text-[10px]">
+                      <thead className="bg-gray-50 text-gray-700">
+                        <tr>
+                          <th rowSpan={2} className="border-b border-r border-gray-200 px-2 py-1.5 text-center">Year</th>
+                          <th rowSpan={2} className="border-b border-r border-gray-200 px-2 py-1.5 text-center">Month</th>
+                          {summaryMovementCarrierRows.map(row => (
+                            <th key={row.carrier} colSpan={(group.inFields.length ? 3 : 0) + 3} className="border-b border-r border-gray-200 px-2 py-1.5 text-center font-semibold">{row.displayName}</th>
+                          ))}
+                          <th colSpan={totalLabels.length} className="border-b border-gray-200 bg-amber-50 px-2 py-1.5 text-center font-semibold">Total</th>
+                        </tr>
+                        <tr>
+                          {summaryMovementCarrierRows.flatMap(row => [
+                            ...(group.inFields.length ? ["IN 20'", "IN 40'", "IN 45'"].map(label => (
+                              <th key={`${row.carrier}-${label}`} className="border-b border-r border-gray-200 px-2 py-1 text-center">{label}</th>
+                            )) : []),
+                            ...["OUT 20'", "OUT 40'", "OUT 45'"].map(label => (
+                              <th key={`${row.carrier}-${label}`} className="border-b border-r border-gray-200 px-2 py-1 text-center">{label}</th>
+                            )),
+                          ])}
+                          {totalLabels.map(label => <th key={label} className="border-b border-gray-200 bg-amber-50 px-2 py-1 text-center">{label}</th>)}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr className="font-medium text-gray-800">
+                          <td className="border-r border-gray-200 px-2 py-1.5 text-center">{selectedMonth ? Number(selectedMonth.slice(0, 4)) : "—"}</td>
+                          <td className="border-r border-gray-200 px-2 py-1.5 text-center">{summaryPeriodDate ? formatDateShort(summaryPeriodDate) : "—"}</td>
+                          {summaryMovementCarrierRows.flatMap(row => {
+                            const values = row.groups[groupIndex];
+                            return [
+                              ...(group.inFields.length ? values.incoming : []),
+                              ...values.outgoing,
+                            ].map((value, index) => (
+                              <td key={`${row.carrier}-${index}`} className="border-r border-gray-100 px-2 py-1.5 text-right tabular-nums">
+                                {value === 0 ? "–" : value.toLocaleString("id-ID")}
+                              </td>
+                            ));
+                          })}
+                          {totalValues.map((value, index) => (
+                            <td key={index} className="border-l border-amber-200 bg-amber-50/50 px-2 py-1.5 text-right font-semibold tabular-nums">
+                              {value === 0 ? "–" : value.toLocaleString("id-ID")}
+                            </td>
+                          ))}
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        ) : (
+          <div role="tabpanel" className="max-h-[520px] overflow-auto">
+            <table className="w-full min-w-max border-collapse text-[10px]">
+              <thead className="sticky top-0 z-20 bg-gray-50 text-gray-700">
+                <tr>
+                  <th rowSpan={2} className="sticky left-0 z-30 border-b border-r border-gray-200 bg-gray-100 px-3 py-2 text-left">Carrier</th>
+                  {DETAILS_PREVIEW_GROUPS.map(group => (
+                    <th key={group.label} colSpan={group.columns.length} className="border-b border-r border-gray-200 bg-gray-100 px-2 py-2 text-center font-semibold">{group.label}</th>
+                  ))}
+                </tr>
+                <tr>
+                  {DETAILS_PREVIEW_GROUPS.flatMap(group => group.columns.map(column => (
+                    <th key={`${group.label}-${column}`} className="border-b border-r border-gray-200 px-2 py-1.5 text-center">{column}</th>
+                  )))}
+                </tr>
+              </thead>
+              <tbody>
+                {summaryDetailsPreview.map(row => (
+                  <tr key={row.carrier} className={row.isTotal ? "bg-sky-50 font-bold text-[#1a3353]" : "odd:bg-white even:bg-gray-50/70 hover:bg-sky-50/50"}>
+                    <th className={`sticky left-0 z-10 border-b border-r border-gray-200 px-3 py-1.5 text-left ${row.isTotal ? "bg-sky-50" : "bg-inherit"}`}>{row.carrier}</th>
+                    {DETAILS_PREVIEW_GROUPS.flatMap(group => group.columns.map((_, index) => {
+                      const value = row.values[group.start + index];
+                      return (
+                        <td key={`${row.carrier}-${group.label}-${index}`} className="border-b border-r border-gray-100 px-2 py-1.5 text-right tabular-nums">
+                          {value === 0 ? "–" : value.toLocaleString("id-ID")}
+                        </td>
+                      );
+                    }))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* ── Main movement table ── */}
       <MovementTable rows={rows} />
