@@ -1299,8 +1299,31 @@ function patchWorksheetXml(xml: string, changes: Map<string, string | number>): 
     values.set(address, value);
     rowChanges.set(row, values);
   }
+  let sourceXml = xml;
+  const existingRows = new Set([...sourceXml.matchAll(/<row\b[^>]*\br="(\d+)"/g)].map(match => Number(match[1])));
+  for (const row of [...rowChanges.keys()].sort((a, b) => a - b)) {
+    if (existingRows.has(row)) continue;
+    const previousRow = [...existingRows].filter(existing => existing < row).sort((a, b) => b - a)[0];
+    if (previousRow === undefined) throw new Error(`Baris ${row} tidak ditemukan pada template Excel.`);
+    const previousXml = sourceXml.match(new RegExp(`<row\\b[^>]*\\br="${previousRow}"[^>]*>[\\s\\S]*?<\\/row>`))?.[0];
+    if (!previousXml) throw new Error(`Format baris ${previousRow} tidak ditemukan pada template Excel.`);
+    const nextXml = previousXml
+      .replace(new RegExp(`(\\br=")${previousRow}("[^>]*>)`), `$1${row}$2`)
+      .replace(new RegExp(`(\\br="[A-Z]+)${previousRow}("[ >])`, "g"), `$1${row}$2`);
+    sourceXml = sourceXml.replace(previousXml, `${previousXml}${nextXml}`);
+    existingRows.add(row);
+  }
+  const dimension = sourceXml.match(/<dimension\b[^>]*\bref="([^"]+)"/);
+  if (dimension) {
+    const endRow = Number(dimension[1].split(":").at(-1)?.match(/\d+$/)?.[0] ?? 0);
+    const requiredEndRow = Math.max(endRow, ...rowChanges.keys());
+    if (requiredEndRow > endRow) {
+      const expanded = dimension[0].replace(/\d+(?=")/, String(requiredEndRow));
+      sourceXml = sourceXml.replace(dimension[0], expanded);
+    }
+  }
   const changedRows = new Set<number>();
-  const result = xml.replace(/(<row\b[^>]*\br="(\d+)"[^>]*>)([\s\S]*?)(<\/row>)/g, (rowXml, opening, rowText, body, closing) => {
+  const result = sourceXml.replace(/(<row\b[^>]*\br="(\d+)"[^>]*>)([\s\S]*?)(<\/row>)/g, (rowXml, opening, rowText, body, closing) => {
     const rowNumber = Number(rowText);
     const values = rowChanges.get(rowNumber);
     if (!values) return rowXml;
@@ -1326,7 +1349,13 @@ function patchWorksheetXml(xml: string, changes: Map<string, string | number>): 
       if (cells.has(address)) continue;
       const columnName = address.match(/^[A-Z]+/)![0];
       const column = columnName.split("").reduce((total, letter) => total * 26 + letter.charCodeAt(0) - 64, 0);
-      cells.set(address, { column, xml: makeCellXml(` r="${address}"`, value) });
+      const previousCell = [...sourceXml.matchAll(new RegExp(`<c\\b([^>]*\\br="${columnName}(\\d+)"[^>]*)(?:/?>)`, "g"))]
+        .filter(match => Number(match[2]) < rowNumber)
+        .sort((a, b) => Number(b[2]) - Number(a[2]))[0];
+      const attributes = previousCell
+        ? previousCell[1].replace(new RegExp(`\\br="${columnName}\\d+"`), `r="${address}"`)
+        : ` r="${address}"`;
+      cells.set(address, { column, xml: makeCellXml(attributes, value) });
     }
     const ordered = [...cells.values()].sort((a, b) => a.column - b.column).map(cell => cell.xml).join("");
     return `${opening}${ordered}${rest}${closing}`;
@@ -1524,24 +1553,35 @@ async function exportToExcel(
     Math.floor(Date.UTC(year, month - 1, day) / 86400000) + 25569;
   const months = [
     "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE",
-    "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER",
+    "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER",
   ];
+  const [yearText, monthText] = period.split("-");
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const chartMonth = month;
+  const today = new Date();
+  const movementFields = [
+    "inImport", "inOB", "inOnHire", "outExport", "outRepo", "outFreeUse", "outOffHire",
+  ] as const;
 
-  for (let month = 1; month <= 11; month++) {
-    const ym = `2026-${String(month).padStart(2, "0")}`;
+  for (let summaryMonth = 1; summaryMonth <= 12; summaryMonth++) {
+    const ym = `${year}-${String(summaryMonth).padStart(2, "0")}`;
     const monthlyRecords = monthRecords.get(ym) ?? [];
-    const latestDate = monthlyRecords.reduce(
-      (latest, record) => record.date > latest ? record.date : latest,
+    const latestMovementDate = monthlyRecords.reduce(
+      (latest, record) => movementFields.some(field => keys.some(key => record[field][key] !== 0))
+        && record.date > latest ? record.date : latest,
       "",
     );
-    const dataDate = latestDate
-      ? excelSerial(2026, month, Number(latestDate.slice(-2)))
-      : excelSerial(2026, month, daysInMonth(2026, month));
+    const isCurrentMonth = year === today.getFullYear() && summaryMonth === today.getMonth() + 1;
+    const dataDay = isCurrentMonth && latestMovementDate
+      ? Number(latestMovementDate.slice(-2))
+      : daysInMonth(year, summaryMonth);
+    const dataDate = excelSerial(year, summaryMonth, dataDay);
     for (const block of summaryBlocks) {
-      const row = block.firstData + month - 1;
-      put(summarySheet, `B${row}`, 2026);
+      const row = block.firstData + summaryMonth - 1;
+      put(summarySheet, `B${row}`, year);
       put(summarySheet, `C${row}`, dataDate);
-      put(summarySheet, `KE${row}`, 2026);
+      put(summarySheet, `KE${row}`, year);
       put(summarySheet, `KF${row}`, dataDate);
 
       for (let index = 0; index < summaryCarriers.length; index++) {
@@ -1579,23 +1619,23 @@ async function exportToExcel(
       const totalIn = sumCountFields(monthlyRecords, carrier, ["inImport", "inOB", "inOnHire"]);
       const totalOut = sumCountFields(monthlyRecords, carrier, ["outExport", "outRepo", "outFreeUse", "outOffHire"]);
       const column = excelColumnName(293 + index);
-      put(summarySheet, `${column}${23 + month - 1}`, calcTotalBox(totalIn) + calcTotalBox(totalOut));
+      put(summarySheet, `${column}${23 + summaryMonth - 1}`, calcTotalBox(totalIn) + calcTotalBox(totalOut));
     }
   }
 
   const totalStock = { ...ZERO_COUNTS };
   for (const carrier of detailsCarriers) {
-    const latest = sourceRecords
+    const latest = periodRecords
       .filter(record => record.carrier === carrier)
       .sort((a, b) => b.date.localeCompare(a.date))[0];
     if (latest) {
       for (const key of keys) totalStock[key] += latest.stock[key];
     }
   }
-  const detailTotals = createMovementNumbers(sourceRecords, undefined, totalStock);
+  const detailTotals = createMovementNumbers(periodRecords, undefined, totalStock);
   for (let index = 0; index < detailsCarriers.length; index++) {
     const carrier = detailsCarriers[index];
-    const carrierRecords = sourceRecords.filter(record => record.carrier === carrier);
+    const carrierRecords = periodRecords.filter(record => record.carrier === carrier);
     const lastRecord = [...carrierRecords].sort((a, b) => b.date.localeCompare(a.date))[0];
     const stock = lastRecord?.stock ?? { ...ZERO_COUNTS };
     const values = createMovementNumbers(carrierRecords, carrier, stock);
@@ -1607,9 +1647,6 @@ async function exportToExcel(
     put(detailsSheet, `${excelColumnName(index + 2)}55`, detailTotals[index]);
   }
 
-  const [yearText, monthText] = period.split("-");
-  const year = Number(yearText);
-  const month = Number(monthText);
   for (const carrier of TEMPLATE_CARRIERS) {
     const sheetPath = sheetPaths.get(carrier);
     if (!sheetPath) throw new Error(`Sheet "${carrier}" tidak ditemukan di template.`);
@@ -1667,7 +1704,7 @@ async function exportToExcel(
     if (!file) throw new Error(`Worksheet template tidak ditemukan: ${path}`);
     zip.file(path, patchWorksheetXml(await file.async("string"), sheetChanges));
   }
-  await updateChartCaches(zip, sheetPaths, changes, month);
+  await updateChartCaches(zip, sheetPaths, changes, chartMonth);
 
   const out = await zip.generateAsync({ type: "blob", compression: "DEFLATE" });
   const exportDate = periodRecords.reduce(
@@ -2342,7 +2379,7 @@ export default function DailyMovementClient() {
         } else {
           // Template format — parse per-carrier sheets
           for (const sheetName of wb.SheetNames) {
-            if (/summary/i.test(sheetName)) continue;
+            if (!TEMPLATE_CARRIERS.includes(sheetName as (typeof TEMPLATE_CARRIERS)[number])) continue;
             const parsed = parseCarrierSheet(wb.Sheets[sheetName], sheetName);
             parsedRecords.push(...parsed.map(record => ({
               record,

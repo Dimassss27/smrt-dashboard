@@ -29,6 +29,32 @@ type SyncItem = {
   counts: Record<MovementField, ContainerCounts>;
 };
 
+function closingStock(record: {
+  openingStock: unknown;
+  inImport: unknown;
+  inOB: unknown;
+  inOnHire: unknown;
+  outExport: unknown;
+  outRepo: unknown;
+  outFreeUse: unknown;
+  outOffHire: unknown;
+}): ContainerCounts {
+  const stock = { ...ZERO };
+  const opening = record.openingStock as Partial<ContainerCounts>;
+  for (const type of CONTAINER_TYPES) {
+    if (typeof opening[type] === "number") stock[type] = opening[type];
+  }
+  for (const field of IN_FIELDS) {
+    const counts = record[field] as Partial<ContainerCounts>;
+    for (const type of CONTAINER_TYPES) if (typeof counts[type] === "number") stock[type] += counts[type];
+  }
+  for (const field of OUT_FIELDS) {
+    const counts = record[field] as Partial<ContainerCounts>;
+    for (const type of CONTAINER_TYPES) if (typeof counts[type] === "number") stock[type] -= counts[type];
+  }
+  return stock;
+}
+
 const carrierMap: Record<string, string> = {
   SIT: "SITC", "CMA CGM": "CMA", ASL: "ASL", SNG: "SNG", SLL: "SAFETRANS",
   LXPI: "LX", LKA: "LKA", TCLC: "TCLC", HGL: "HGL", INF: "INF", WINFAST: "WINFAST",
@@ -37,7 +63,7 @@ const carrierMap: Record<string, string> = {
   VSB: "VSB", "VSB&": "VSB", "VSB&B": "VSB", HGCL: "HGCL", WHL: "WHL", FCL: "FCL", ICON: "ICON", VAST: "VAST",
   LX: "LX", MUSKAN: "MUSKAN", MAXON: "MAXON", MXN: "MAXON", CARU: "CARU", FDL: "FDL", OZTL: "OZTL",
   TSLINE: "TSLINE", HKML: "HKML", SEALEAD: "SEALEAD", MOHILL: "MHL", CAI: "CAI",
-  TIL: "TIL", TGL: "TGL", NOBEL: "NOBEL", MWN: "MWN", KCA: "KCA", CULINES: "CULINES",
+  TIL: "TIL", TGL: "TGL", NOBEL: "NOBEL", MWN: "MWN", KCA: "KCA", "KCA-S": "KCA", CULINES: "CULINES",
   SGMW: "SGMW", EW: "EW", APL: "APL", CUL: "CULINES",
 };
 
@@ -51,7 +77,8 @@ const activityMap: Record<string, MovementField> = {
   RPI: "inOB", REPOIN: "inOB",
   EX: "outExport", EXP: "outExport", EXPORT: "outExport", REPO: "outRepo", RE: "outRepo",
   RPO: "outRepo", FU: "outFreeUse", FREEUSE: "outFreeUse", FREE: "outFreeUse",
-  FRE: "outFreeUse", OFF: "outOffHire", OFH: "outOffHire", OFHIRE: "outOffHire", OFFHIRE: "outOffHire",
+  FRE: "outFreeUse", SL: "outFreeUse", SUBLEASE: "outFreeUse",
+  OFF: "outOffHire", OFH: "outOffHire", OFHIRE: "outOffHire", OFFHIRE: "outOffHire",
 };
 
 function canonicalCode(value: string): string {
@@ -168,6 +195,8 @@ function mapRows(rows: HtrRow[], direction: Direction, date: string): SyncItem[]
   const aggregated = new Map<string, SyncItem>();
   const issues = new Set<string>();
   for (const row of rows) {
+    const reason = String(direction === "in" ? row.GetInReason : row.GetOutReason).trim().toUpperCase();
+    const reasonValue = String(direction === "in" ? row.GetInReasonValue : row.GetOutReasonValue).trim().toUpperCase();
     if (direction === "out" && !datePart(row.GetOutDate)) continue;
     const rawCarrier = String(row.CarrierCode ?? row.CntrOwerCode ?? "").trim().toUpperCase();
     const carrier = mapCarrier(rawCarrier);
@@ -179,8 +208,6 @@ function mapRows(rows: HtrRow[], direction: Direction, date: string): SyncItem[]
       : normalizedSize === "40OH"
         ? "40HR"
       : sizeMap[size] ?? sizeMap[normalizedSize];
-    const reason = String(direction === "in" ? row.GetInReason : row.GetOutReason).trim().toUpperCase();
-    const reasonValue = String(direction === "in" ? row.GetInReasonValue : row.GetOutReasonValue).trim().toUpperCase();
     const field = activityMap[reason] ?? activityMap[reasonValue];
     const rowDate = datePart(direction === "in" ? row.GetInDate : row.GetOutDate);
     if (!CARRIERS.includes(carrier as (typeof CARRIERS)[number])) {
@@ -229,18 +256,37 @@ export async function syncHtrDate(date: string): Promise<{ date: string; rows: n
       }
     }
   }
+  const carriers = [...items.values()].map(item => item.carrier);
+  const [existingRecords, previousRecords] = await Promise.all([
+    prisma.dailyMovement.findMany({ where: { date, carrier: { in: carriers } } }),
+    prisma.dailyMovement.findMany({
+      where: { carrier: { in: carriers }, date: { lt: date } },
+      orderBy: { date: "desc" },
+    }),
+  ]);
   const operations = [...items.values()].map(item => {
     const update: Prisma.DailyMovementUpdateInput = {};
     for (const field of item.directions.flatMap(dir => dir === "in" ? IN_FIELDS : OUT_FIELDS)) {
       update[field] = { ...item.counts[field] };
     }
+    const existing = existingRecords.find(record => record.carrier === item.carrier);
+    const previous = previousRecords.find(record => record.carrier === item.carrier);
+    const existingOpening = existing?.openingStock as Partial<ContainerCounts> | undefined;
+    const hasOpening = existingOpening
+      && CONTAINER_TYPES.some(type => Number(existingOpening[type] ?? 0) !== 0);
+    const openingStock = hasOpening
+      ? undefined
+      : previous
+        ? closingStock(previous)
+        : { ...ZERO };
+    if (openingStock) update.openingStock = openingStock as unknown as Prisma.InputJsonValue;
     return prisma.dailyMovement.upsert({
       where: { date_carrier: { date: item.date, carrier: item.carrier } },
       create: {
         date: item.date, carrier: item.carrier,
         inImport: { ...item.counts.inImport }, inOB: { ...item.counts.inOB }, inOnHire: { ...item.counts.inOnHire },
         outExport: { ...item.counts.outExport }, outRepo: { ...item.counts.outRepo },
-        outFreeUse: { ...item.counts.outFreeUse }, outOffHire: { ...item.counts.outOffHire }, openingStock: { ...ZERO },
+        outFreeUse: { ...item.counts.outFreeUse }, outOffHire: { ...item.counts.outOffHire },                         openingStock: (openingStock ?? { ...ZERO }) as unknown as Prisma.InputJsonValue,
       },
       update,
     });

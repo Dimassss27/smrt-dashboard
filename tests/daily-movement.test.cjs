@@ -4,6 +4,7 @@ const Module = require("node:module");
 const path = require("node:path");
 const test = require("node:test");
 const ts = require("typescript");
+const JSZip = require("jszip");
 const XLSX = require("xlsx");
 
 const root = path.resolve(__dirname, "..");
@@ -32,7 +33,7 @@ const types = loadTypescript("src/types/index.ts", {});
 const client = loadTypescript(
   "src/app/dashboard/equipment/daily-movement/_client.tsx",
   { "@/types": types },
-  "\nexport { parseHTRFile, calculateStockRecords, buildTableRows, buildCalendarRecords };",
+  "\nexport { parseHTRFile, calculateStockRecords, buildTableRows, buildCalendarRecords, exportToExcel };",
 );
 
 function database() {
@@ -108,9 +109,80 @@ test("sample IN and OUT totals match the supplied spreadsheets when available", 
   assert.equal(sum(outgoing, "outFreeUse"), 59);
 });
 
+test("Excel export includes month-to-date totals and REPO IN in monthly summary", async () => {
+  const movement = (date, count) => {
+    const record = {
+      id: `SITC-${date}`,
+      date,
+      carrier: "SITC",
+      ...counts(),
+      stock: { ...zero },
+      openingStock: { ...zero },
+    };
+    record.inImport["20"] = count;
+    record.inOB["20"] = count === 3 ? 2 : 0;
+    record.inOB["45"] = count === 3 ? 1 : 0;
+    record.outExport["20"] = count === 3 ? 1 : 0;
+    record.outRepo["20"] = count === 3 ? 4 : 0;
+    record.stock["20"] = count;
+    return record;
+  };
+  const november = movement("2026-11-17", 100);
+  const december = movement("2026-12-09", 3);
+  const decemberEmpty = movement("2026-12-31", 0);
+  const OriginalDate = global.Date;
+  const OriginalFetch = global.fetch;
+  const OriginalDocument = global.document;
+  const OriginalCreateObjectURL = URL.createObjectURL;
+  const OriginalRevokeObjectURL = URL.revokeObjectURL;
+  let downloadedBlob;
+  class FixedDate extends OriginalDate {
+    constructor(...args) {
+      super(...(args.length ? args : ["2026-12-10T12:00:00Z"]));
+    }
+  }
+  global.Date = FixedDate;
+  global.fetch = async () => new Response(fs.readFileSync(path.join(root, "public/templates/smrt-daily-movement-template.xlsx")));
+  global.document = { createElement: () => ({ click() {} }) };
+  URL.createObjectURL = blob => { downloadedBlob = blob; return "blob:test"; };
+  URL.revokeObjectURL = () => {};
+  try {
+    await client.exportToExcel([december], "ALL", [november, december, decemberEmpty]);
+    const workbook = XLSX.read(await downloadedBlob.arrayBuffer(), { type: "array" });
+    const outputZip = await JSZip.loadAsync(await downloadedBlob.arrayBuffer());
+    const monthly = workbook.Sheets["Summary-movement"];
+    const details = workbook.Sheets["SUMMARY-Details"];
+    assert.equal(monthly.D33.v, 100);
+    assert.equal(monthly.D34.v, 3);
+    assert.equal(monthly.C34.v, Math.floor(Date.UTC(2026, 11, 9) / 86400000) + 25569);
+    for (const row of [34, 50, 66, 81, 97]) assert.equal(monthly[`C${row}`].w, "9-Dec", `month cell C${row}`);
+    assert.equal(monthly.D50.v, 2);
+    assert.equal(monthly.F50.v, 1);
+    assert.equal(monthly.D97.v, 5);
+    assert.equal(monthly.G97.v, 5);
+    assert.match(details.A3.v, /DECEMBER 2026/);
+    assert.equal(details.B8.v, 3);
+    assert.equal(details.G8.v, 2);
+    const chart = await outputZip.file("xl/charts/chart1.xml").async("string");
+    assert.ok(chart.includes("'Summary-movement'!$D$34:$D$34"));
+    assert.ok(!chart.includes("'Summary-movement'!$D$33:$D$33"));
+    assert.match(chart, /<c:pt[^>]*idx="0"><c:v>3<\/c:v><\/c:pt>/);
+  } finally {
+    global.Date = OriginalDate;
+    global.fetch = OriginalFetch;
+    global.document = OriginalDocument;
+    URL.createObjectURL = OriginalCreateObjectURL;
+    URL.revokeObjectURL = OriginalRevokeObjectURL;
+  }
+});
+
 test("save, reload, repeat and opposite directions preserve data", async () => {
   const db = database();
-  const api = loadTypescript("src/app/api/daily-movement/route.ts", { "@/types": types, "@/lib/prisma": db });
+  const api = loadTypescript("src/app/api/daily-movement/route.ts", {
+    "@/types": types,
+    "@/lib/prisma": db,
+    "@/lib/auth": { guard: async () => null },
+  });
   const incoming = counts();
   incoming.inImport["20"] = 4;
   const outgoing = counts();
@@ -151,7 +223,9 @@ test("stock carries across months and the monthly Excel calendar", () => {
 
 test("invalid uploads and database failures are not reported as saved", async () => {
   const db = database();
-  const api = loadTypescript("src/app/api/daily-movement/route.ts", { "@/types": types, "@/lib/prisma": db });
+  const api = loadTypescript("src/app/api/daily-movement/route.ts", {
+    "@/types": types, "@/lib/prisma": db, "@/lib/auth": { guard: async () => null },
+  });
   const item = { date: "2026-11-31", carrier: "SITC", openingStock: null, directions: ["out"], counts: counts() };
   assert.equal((await api.POST(request([item]))).status, 400);
   assert.equal((await api.POST(request([{ ...item, date: "2026-11-17" }, { ...item, date: "2026-11-17" }]))).status, 400);
@@ -163,5 +237,84 @@ test("invalid uploads and database failures are not reported as saved", async ()
     assert.equal((await api.GET()).status, 503);
   } finally {
     console.error = original;
+  }
+});
+
+test("database GET allows negative opening stock but rejects negative movement counts", async () => {
+  const record = {
+    id: 1,
+    date: "2026-12-09",
+    carrier: "CULINES",
+    ...counts(),
+    openingStock: { ...zero, "20": -4 },
+  };
+  const api = loadTypescript("src/app/api/daily-movement/route.ts", {
+    "@/types": types,
+    "@/lib/prisma": { prisma: { dailyMovement: { findMany: async () => [record] } } },
+    "@/lib/auth": { guard: async () => null },
+  });
+  const response = await api.GET();
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).movements[0].openingStock["20"], -4);
+
+  record.inImport["20"] = -1;
+  assert.equal((await api.GET()).status, 500);
+});
+
+test("HTR sync maps KCA-S and routes Sublease OUT to Free Use", async () => {
+  const operations = [];
+  const prisma = {
+    dailyMovement: {
+      findMany: async () => [],
+      upsert: args => args,
+    },
+    $transaction: async items => operations.push(...items),
+  };
+  const environmentNames = [
+    "HTR_API_URL", "HTR_API_METHOD", "HTR_API_HEADERS", "HTR_API_TOKEN", "HTR_API_TOKEN_HEADER",
+    "HTR_OUTBOUND_QUERY", "HTR_OUTBOUND_BODY",
+  ];
+  const previousEnvironment = Object.fromEntries(environmentNames.map(name => [name, process.env[name]]));
+  const originalFetch = global.fetch;
+  for (const name of environmentNames) delete process.env[name];
+  process.env.HTR_API_METHOD = "POST";
+  global.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    const isInbound = Object.hasOwn(body, "BeginGetInDate");
+    const rows = isInbound ? [] : [
+      {
+        CarrierCode: "KCA-S", CntrSize: "20", CntrType: "GP",
+        GetOutReason: "EX", GetOutDate: "2026-12-09",
+      },
+      {
+        CarrierCode: "SIT", CntrSize: "45", CntrType: "HC",
+        GetOutReason: "SL", GetOutReasonValue: "Sublease", GetOutDate: "2026-12-09",
+      },
+    ];
+    return new Response(JSON.stringify({ Data: { data: rows } }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  try {
+    const sync = loadTypescript("src/lib/htr-sync.ts", {
+      "@prisma/client": { Prisma: {} },
+      "@/lib/prisma": { prisma },
+      "@/types": types,
+    });
+    const result = await sync.syncHtrDate("2026-12-09");
+    assert.deepEqual(result, { date: "2026-12-09", rows: 2, carriers: 2 });
+    assert.equal(operations.length, 2);
+    const kca = operations.find(operation => operation.where.date_carrier.carrier === "KCA");
+    const sitc = operations.find(operation => operation.where.date_carrier.carrier === "SITC");
+    assert.equal(kca.create.outExport["20"], 1);
+    assert.equal(sitc.create.outFreeUse["45"], 1);
+    assert.equal(sitc.create.inOnHire["45"], 0);
+  } finally {
+    global.fetch = originalFetch;
+    for (const name of environmentNames) {
+      if (previousEnvironment[name] === undefined) delete process.env[name];
+      else process.env[name] = previousEnvironment[name];
+    }
   }
 });

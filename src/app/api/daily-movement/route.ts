@@ -24,9 +24,9 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isCounts(value: unknown): value is ContainerCounts {
+function isCounts(value: unknown, allowNegative = false): value is ContainerCounts {
   return isObject(value) && CONTAINER_TYPES.every(
-    key => typeof value[key] === "number" && Number.isSafeInteger(value[key]) && value[key] >= 0,
+    key => typeof value[key] === "number" && Number.isSafeInteger(value[key]) && (allowNegative || value[key] >= 0),
   );
 }
 
@@ -51,7 +51,7 @@ function parseUpload(value: unknown): UploadItem[] | null {
       || item.directions.length > 2
       || !item.directions.every(dir => dir === "in" || dir === "out")
       || new Set(item.directions).size !== item.directions.length
-      || !(item.openingStock === null || isCounts(item.openingStock))
+      || !(item.openingStock === null || isCounts(item.openingStock, true))
       || !isMovementCounts(item.counts)) {
       return null;
     }
@@ -75,7 +75,7 @@ export async function GET() {
   try {
     const movements = await prisma.dailyMovement.findMany({ orderBy: [{ date: "asc" }, { carrier: "asc" }] });
     for (const row of movements) {
-      if (![...fields, "openingStock" as const].every(field => isCounts(row[field]))) {
+      if (!fields.every(field => isCounts(row[field])) || !isCounts(row.openingStock, true)) {
         console.error("Invalid stored daily movement counts", row.id);
         return Response.json({ error: "Data movement di database tidak valid." }, { status: 500 });
       }
