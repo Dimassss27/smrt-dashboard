@@ -27,6 +27,18 @@ model DailyMovement {
   @@map("daily_movement")
 }
 
+model DailyMovementEmailSchedule {
+  id           Int      @id
+  enabled      Boolean  @default(false)
+  time         String   @db.VarChar(5)
+  days         Json
+  recipients   Json
+  lastSentDate String?  @db.VarChar(10)
+  updatedAt    DateTime @updatedAt
+
+  @@map("daily_movement_email_schedule")
+}
+
 model ChatSession {
   id        String   @id @db.VarChar(64)
   userId    String   @db.VarChar(64)

@@ -153,10 +153,20 @@ SMTP_CC=""
 SMTP_SUBJECT="Daily Movement Report - {date}"
 ```
 
-Pada pukul 00:00 aplikasi mengambil dan menyimpan data hari sebelumnya. Pada
-pukul 07:00 aplikasi membuat file Excel dari data tersebut dan mengirimkannya
-melalui SMTP ke `SMTP_TO`. Aplikasi harus tetap berjalan; restart aplikasi
-setelah mengubah `.env.local`.
+Pada pukul 00:00 aplikasi mengambil dan menyimpan data hari sebelumnya. Menu
+**Auto Email** untuk Equipment dan IT mengatur status, waktu, hari pengiriman,
+dan penerima laporan tersebut. Waktu menggunakan `HTR_TIMEZONE` (default
+`Asia/Jakarta`). Pada penggunaan pertama, penerima diinisialisasi dari `SMTP_TO`
+dan jadwal default pukul 07:00 setiap hari; setelah itu perubahan penerima
+dilakukan di dashboard. `SMTP_CC`, jika diisi, tetap dikirim sebagai CC tambahan
+dan hanya dapat diubah pada konfigurasi server.
+
+Jalankan `npm run db:migrate` dan `npm run db:generate` setelah update. Aplikasi
+harus tetap berjalan pada waktu yang dijadwalkan; jadwal yang terlewat saat
+aplikasi mati tidak dikirim otomatis kemudian. Email hanya dikirim jika ada data
+untuk hari sebelumnya. Tanggal pengiriman disimpan agar restart atau beberapa
+instance tidak mengirim laporan yang sama dua kali. Restart aplikasi setelah
+mengubah `.env.local`.
 
 Untuk tes tanpa menunggu jadwal, panggil endpoint berikut dengan tanggal yang
 sudah ada di database:

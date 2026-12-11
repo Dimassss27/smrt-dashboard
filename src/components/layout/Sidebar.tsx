@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   MessageSquare, FileText, Box, LayoutDashboard,
   Users, Zap, X, ChevronLeft, ChevronRight,
-  LogOut, User, Clock, AlertCircle, TrendingUp,
+  LogOut, User, Clock, AlertCircle, TrendingUp, Mail,
 } from "lucide-react";
 import { useApp } from "@/contexts/AppContext";
 import type { UserRole } from "@/types";
@@ -21,8 +21,8 @@ const ROLE_NAV: Record<UserRole, NavItem[]> = {
     { label: "AI Chat",             href: "/dashboard/chat",       icon: <MessageSquare size={16} /> },
   ],
   equipment: [
-    { label: "Overview",        href: "/dashboard/overview",                    icon: <LayoutDashboard size={16} /> },
     { label: "Daily Movement",  href: "/dashboard/equipment/daily-movement",    icon: <TrendingUp size={16} /> },
+    { label: "Auto Email",      href: "/dashboard/equipment/auto-email",        icon: <Mail size={16} /> },
     { label: "AI Chat",         href: "/dashboard/chat",                        icon: <MessageSquare size={16} /> },
   ],
   operational: [
@@ -41,6 +41,7 @@ const ROLE_NAV: Record<UserRole, NavItem[]> = {
   it: [
     { label: "Overview",     href: "/dashboard/overview", icon: <LayoutDashboard size={16} /> },
     { label: "Kelola Akun",  href: "/dashboard/users",    icon: <Users size={16} /> },
+    { label: "Auto Email",   href: "/dashboard/equipment/auto-email", icon: <Mail size={16} /> },
     { label: "AI Chat",      href: "/dashboard/chat",     icon: <MessageSquare size={16} /> },
   ],
   surveyor: [

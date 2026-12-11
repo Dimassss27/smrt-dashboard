@@ -30,6 +30,88 @@ function loadTypescript(relativePath, imports, extra = "") {
 }
 
 const types = loadTypescript("src/types/index.ts", {});
+const emailSchedule = loadTypescript("src/lib/email-schedule.ts", {});
+
+test("email schedule validates recipients and matches selected day and time", () => {
+  const schedule = emailSchedule.parseEmailSchedule({
+    enabled: true, time: "07:30", days: [5, 1], recipients: [" team@example.com "] ,
+  });
+  assert.deepEqual(schedule, { enabled: true, time: "07:30", days: [1, 5], recipients: ["team@example.com"] });
+  assert.equal(emailSchedule.isEmailScheduleDue(schedule, "2026-12-11", "07:30"), true);
+  assert.equal(emailSchedule.isEmailScheduleDue(schedule, "2026-12-10", "07:30"), false);
+  assert.equal(emailSchedule.isEmailScheduleDue(schedule, "2026-12-11", "07:00"), false);
+  assert.equal(emailSchedule.parseEmailSchedule({ ...schedule, recipients: ["invalid"] }), null);
+  assert.equal(emailSchedule.parseEmailSchedule({ ...schedule, recipients: [] }), null);
+  assert.equal(emailSchedule.parseEmailSchedule({ ...schedule, days: [] }), null);
+});
+
+test("email schedule API guards access and validates updates", async () => {
+  const saved = [];
+  let denied = true;
+  const api = loadTypescript("src/app/api/daily-movement/email-schedule/route.ts", {
+    "@/lib/auth": { guard: async () => denied ? Response.json({ error: "Belum login" }, { status: 401 }) : null },
+    "@/lib/email-schedule": emailSchedule,
+    "@/lib/email-schedule-store": {
+      getEmailSchedule: async () => ({ enabled: false, time: "07:00", days: [], recipients: [] }),
+      saveEmailSchedule: async schedule => saved.push(schedule),
+    },
+  });
+  assert.equal((await api.GET()).status, 401);
+  denied = false;
+  assert.equal((await api.GET()).status, 200);
+  const request = body => new Request("http://localhost/api/daily-movement/email-schedule", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  assert.equal((await api.PUT(request({ enabled: true, time: "07:00", days: [1], recipients: ["bad"] }))).status, 400);
+  const valid = { enabled: true, time: "08:30", days: [1, 5], recipients: ["ops@example.com"] };
+  assert.equal((await api.PUT(request(valid))).status, 200);
+  assert.deepEqual(saved, [valid]);
+});
+
+test("email scheduler sends once for configured day with previous-day data", async () => {
+  const previousDateClass = global.Date;
+  const previousSetTimeout = global.setTimeout;
+  const previousScheduler = global.htrScheduler;
+  const previousTimeZone = process.env.HTR_TIMEZONE;
+  const previousEnabled = process.env.HTR_SCHEDULER_ENABLED;
+  let tick;
+  let claimed = false;
+  const sent = [];
+  class FixedDate extends previousDateClass {
+    constructor(...args) { super(...(args.length ? args : ["2026-12-11T00:30:00Z"])); }
+  }
+  global.Date = FixedDate;
+  global.setTimeout = callback => { tick = callback; return 1; };
+  delete global.htrScheduler;
+  process.env.HTR_TIMEZONE = "Asia/Jakarta";
+  delete process.env.HTR_SCHEDULER_ENABLED;
+  try {
+    const scheduler = loadTypescript("src/lib/htr-scheduler.ts", {
+      "@/lib/daily-movement-email": { sendDailyMovementReport: async (date, recipients) => { sent.push({ date, recipients }); return { date, recipients: recipients.length }; } },
+      "@/lib/htr-sync": { getPreviousDate: () => "2026-12-10", syncHtrDate: async () => ({}) },
+      "@/lib/email-schedule": emailSchedule,
+      "@/lib/email-schedule-store": {
+        getEmailSchedule: async () => ({ enabled: true, time: "07:30", days: [5], recipients: ["ops@example.com"] }),
+        claimEmailDate: async () => { if (claimed) return false; claimed = true; return true; },
+        releaseEmailDate: async () => { claimed = false; },
+      },
+      "@/lib/prisma": { prisma: { dailyMovement: { count: async () => 1 } } },
+    });
+    scheduler.startHtrScheduler();
+    await tick();
+    await tick();
+    assert.deepEqual(sent, [{ date: "2026-12-10", recipients: ["ops@example.com"] }]);
+  } finally {
+    global.Date = previousDateClass;
+    global.setTimeout = previousSetTimeout;
+    if (previousScheduler === undefined) delete global.htrScheduler;
+    else global.htrScheduler = previousScheduler;
+    if (previousTimeZone === undefined) delete process.env.HTR_TIMEZONE;
+    else process.env.HTR_TIMEZONE = previousTimeZone;
+    if (previousEnabled === undefined) delete process.env.HTR_SCHEDULER_ENABLED;
+    else process.env.HTR_SCHEDULER_ENABLED = previousEnabled;
+  }
+});
 const client = loadTypescript(
   "src/app/dashboard/equipment/daily-movement/_client.tsx",
   { "@/types": types },
@@ -317,10 +399,35 @@ test("HTR sync maps KCA-S and routes Sublease OUT to Free Use", async () => {
   global.fetch = async (_url, options) => {
     const body = JSON.parse(options.body);
     const isInbound = Object.hasOwn(body, "BeginGetInDate");
-    const rows = isInbound ? [] : [
+    const rows = isInbound ? [
+      {
+        CarrierCode: "YSD", CntrSize: "40", CntrType: "GP",
+        GetInReason: "RPI", GetInReasonValue: "Repo In", GetInDate: "2026-12-09",
+      },
+      {
+        CarrierCode: "YSD", CntrSize: "40", CntrType: "GP",
+        GetInReason: "RPI", GetInReasonValue: "Repo In", GetInDate: "2026-12-09",
+      },
+      {
+        CarrierCode: "YSD", CntrSize: "40", CntrType: "GP",
+        GetInReason: "RPI", GetInReasonValue: "Repo In", GetInDate: "2026-12-09",
+      },
+    ] : [
       {
         CarrierCode: "KCA-S", CntrSize: "20", CntrType: "GP",
         GetOutReason: "EX", GetOutDate: "2026-12-09",
+      },
+      {
+        CarrierCode: "KCA-V", CntrSize: "20", CntrType: "GP",
+        GetOutReason: "EX", GetOutDate: "2026-12-09",
+      },
+      {
+        CarrierCode: "MTL", CntrSize: "20", CntrType: "GP",
+        GetOutReason: "FRE", GetOutDate: "2026-12-09",
+      },
+      {
+        CarrierCode: "MTL", CntrSize: "20", CntrType: "GP",
+        GetOutReason: "FRE", GetOutDate: "2026-12-09",
       },
       {
         CarrierCode: "SIT", CntrSize: "45", CntrType: "HC",
@@ -339,13 +446,17 @@ test("HTR sync maps KCA-S and routes Sublease OUT to Free Use", async () => {
       "@/types": types,
     });
     const result = await sync.syncHtrDate("2026-12-09");
-    assert.deepEqual(result, { date: "2026-12-09", rows: 2, carriers: 2 });
-    assert.equal(operations.length, 2);
+    assert.deepEqual(result, { date: "2026-12-09", rows: 4, carriers: 4 });
+    assert.equal(operations.length, 4);
     const kca = operations.find(operation => operation.where.date_carrier.carrier === "KCA");
     const sitc = operations.find(operation => operation.where.date_carrier.carrier === "SITC");
-    assert.equal(kca.create.outExport["20"], 1);
+    const yasuda = operations.find(operation => operation.where.date_carrier.carrier === "YASUDA");
+    const map = operations.find(operation => operation.where.date_carrier.carrier === "MAP");
+    assert.equal(kca.create.outExport["20"], 2);
+    assert.equal(map.create.outFreeUse["20"], 2);
     assert.equal(sitc.create.outFreeUse["45"], 1);
     assert.equal(sitc.create.inOnHire["45"], 0);
+    assert.equal(yasuda.create.inOB["40GP"], 3);
   } finally {
     global.fetch = originalFetch;
     for (const name of environmentNames) {

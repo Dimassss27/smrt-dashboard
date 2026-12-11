@@ -1,5 +1,8 @@
 import { sendDailyMovementReport } from "@/lib/daily-movement-email";
 import { getPreviousDate, syncHtrDate } from "@/lib/htr-sync";
+import { isEmailScheduleDue } from "@/lib/email-schedule";
+import { claimEmailDate, getEmailSchedule, releaseEmailDate } from "@/lib/email-schedule-store";
+import { prisma } from "@/lib/prisma";
 
 const TICK_MS = 15_000;
 const state = globalThis as typeof globalThis & {
@@ -7,7 +10,6 @@ const state = globalThis as typeof globalThis & {
     timer: ReturnType<typeof setTimeout>;
     lastRunDate: string | null;
     syncedDate: string | null;
-    emailedDate: string | null;
   };
 };
 
@@ -47,13 +49,21 @@ async function runTick(): Promise<void> {
       }
     }
 
-    if (now.hour === "07" && now.minute === "00"
-      && state.htrScheduler?.emailedDate !== today
-      && state.htrScheduler?.syncedDate === previousDate) {
+    const schedule = await getEmailSchedule();
+    if (isEmailScheduleDue(schedule, today, `${now.hour}:${now.minute}`)) {
       try {
-        const result = await sendDailyMovementReport(previousDate);
-        state.htrScheduler!.emailedDate = today;
-        console.info("Daily Movement email sent", result);
+        const hasData = await prisma.dailyMovement.count({ where: { date: previousDate } });
+        if (hasData && await claimEmailDate(today)) {
+          try {
+            const result = await sendDailyMovementReport(previousDate, schedule.recipients);
+            console.info("Daily Movement email sent", result);
+          } catch (error) {
+            await releaseEmailDate(today);
+            throw error;
+          }
+        } else if (!hasData) {
+          console.warn(`Daily Movement email skipped: no data for ${previousDate}`);
+        }
       } catch (error) {
         console.error("Daily Movement email failed", error);
       }
@@ -71,7 +81,6 @@ export function startHtrScheduler(): void {
     timer: setTimeout(runTick, 0),
     lastRunDate: null,
     syncedDate: null,
-    emailedDate: null,
   };
   console.info(`HTR scheduler started (${process.env.HTR_TIMEZONE || "Asia/Jakarta"})`);
 }

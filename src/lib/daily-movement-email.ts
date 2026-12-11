@@ -1,6 +1,7 @@
 import ExcelJS from "exceljs";
 import nodemailer from "nodemailer";
 import { prisma } from "@/lib/prisma";
+import { getEmailSchedule } from "@/lib/email-schedule-store";
 import { CONTAINER_TYPES } from "@/types";
 
 const movementFields = [
@@ -30,7 +31,9 @@ function count(row: Record<string, unknown>, field: string, type: string): numbe
   return typeof count === "number" ? count : 0;
 }
 
-export async function sendDailyMovementReport(date: string): Promise<{ date: string; recipients: number }> {
+export async function sendDailyMovementReport(date: string, scheduledRecipients?: string[]): Promise<{ date: string; recipients: number }> {
+  const recipients = scheduledRecipients ?? (await getEmailSchedule()).recipients;
+  if (!recipients.length) throw new Error("Penerima email belum dikonfigurasi.");
   const rows = await prisma.dailyMovement.findMany({
     where: { date },
     orderBy: { carrier: "asc" },
@@ -63,7 +66,6 @@ export async function sendDailyMovementReport(date: string): Promise<{ date: str
     secure: process.env.SMTP_SECURE === "true",
     auth: { user: required("SMTP_USER"), pass: required("SMTP_PASSWORD") },
   });
-  const recipients = list("SMTP_TO");
   const cc = process.env.SMTP_CC ? list("SMTP_CC") : undefined;
   await transporter.sendMail({
     from: process.env.SMTP_FROM || required("SMTP_USER"),
