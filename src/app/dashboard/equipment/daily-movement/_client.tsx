@@ -713,7 +713,7 @@ function buildSummarySheet(wb: ExcelJS.Workbook, records: DailyMovementRecord[])
     "MAP","BSL","QINGDAO","YASUDA","SQIL","JCCL","MTSN","VSB","HGCL","WHL",
     "FCL","SNG","ICON","VAST","LX PANTOS","SAFETRANS","MUSKAN","MAXON","MWN",
     "CARU","FDL","OZTL","TSLINE","HMKL","LKA","KCA-OVP","SEALEAD","MOHILL",
-    "CAI","TIL","TGL","NOBEL","KCA","CULINES","SGMW","EW","APL","TCLC",
+    "CAI","TIL","TGL","NOBEL","KCA","DHC","CULINES","SGMW","EW","APL","TCLC",
   ];
 
   const carrierAliases: Record<string, string> = {
@@ -948,7 +948,7 @@ function buildDetailsSheet(wb: ExcelJS.Workbook, records: DailyMovementRecord[])
     "BSL","MAP","QINGDAO HLT","SQIL","SLA","JCCL","MTSN","VSB","HGCL",
     "WHL","FCL","SNG","ICON","VAST","LX","SAFETRANS","MUSKAN","MAXON",
     "CARU","FDL","OZTL","TSLINE","HKML","LKA","KCA-OVP","CAI","SEALEAD",
-    "TIL","MHL","TGL","MWN","KCA","CULINES","APL","NOBEL","SGMW","EW","TCLC",
+    "TIL","MHL","TGL","MWN","KCA","DHC","CULINES","APL","NOBEL","SGMW","EW","TCLC",
   ];
 
   // Determine period label from records
@@ -1501,7 +1501,7 @@ async function exportToExcel(
     "MAP", "BSL", "QINGDAO", "YASUDA", "SQIL", "JCCL", "MTSN", "VSB", "HGCL", "WHL",
     "FCL", "SNG", "ICON", "VAST", "LX PANTOS", "SAFETRANS", "MUSKAN", "MAXON", "MWN",
     "CARU", "FDL", "OZTL", "TSLINE", "HMKL", "LKA", "KCA-OVP", "SEALEAD", "MOHILL",
-    "CAI", "TIL", "TGL", "NOBEL", "KCA", "CULINES", "SGMW", "EW", "APL", "TCLC",
+    "CAI", "TIL", "TGL", "NOBEL", "KCA", "DHC", "CULINES", "SGMW", "EW", "APL", "TCLC",
   ];
   const carrierAliases: Record<string, string> = {
     INFINITY: "INF", QINGDAO: "QINGDAO HLT", "LX PANTOS": "LX",
@@ -1512,7 +1512,7 @@ async function exportToExcel(
     "BSL", "MAP", "QINGDAO HLT", "SQIL", "SLA", "JCCL", "MTSN", "VSB", "HGCL",
     "WHL", "FCL", "SNG", "ICON", "VAST", "LX", "SAFETRANS", "MUSKAN", "MAXON",
     "CARU", "FDL", "OZTL", "TSLINE", "HKML", "LKA", "KCA-OVP", "CAI", "SEALEAD",
-    "TIL", "MHL", "TGL", "MWN", "KCA", "CULINES", "APL", "NOBEL", "SGMW", "EW", "TCLC",
+    "TIL", "MHL", "TGL", "MWN", "KCA", "DHC", "CULINES", "APL", "NOBEL", "SGMW", "EW", "TCLC",
   ];
   const summaryBlocks = [
     { header: 20, firstData: 23, width: 6, inFields: ["inImport"], outFields: ["outExport"] },
@@ -1725,7 +1725,7 @@ const TEMPLATE_CARRIERS = [
   "WHL", "FCL", "SNG", "ICON", "VAST", "LX", "MUSKAN",
   "SAFETRANS", "MAXON", "MWN", "CARU", "FDL", "OZTL",
   "TSLINE", "HKML", "LKA", "SEALEAD", "TCLC", "MHL",
-  "TIL", "CAI", "TGL", "APL", "KCA-OVP", "KCA",
+  "TIL", "CAI", "TGL", "APL", "KCA-OVP", "KCA", "DHC", "SLG",
   "CULINES", "NOBEL", "SGMW", "EW",
 ];
 
@@ -1766,7 +1766,7 @@ const SUMMARY_PREVIEW_CARRIERS = [
   { label: "KCA-OVP", carrier: "KCA-OVP" }, { label: "SEALEAD", carrier: "SEALEAD" },
   { label: "MOHILL", carrier: "MHL" }, { label: "CAI", carrier: "CAI" },
   { label: "TIL", carrier: "TIL" }, { label: "TGL", carrier: "TGL" },
-  { label: "NOBEL", carrier: "NOBEL" }, { label: "KCA", carrier: "KCA" },
+  { label: "NOBEL", carrier: "NOBEL" }, { label: "KCA", carrier: "KCA" }, { label: "DHC", carrier: "DHC" }, { label: "SLG", carrier: "SLG" },
   { label: "CULINES", carrier: "CULINES" }, { label: "SGMW", carrier: "SGMW" },
   { label: "EW", carrier: "EW" }, { label: "APL", carrier: "APL" },
   { label: "TCLC", carrier: "TCLC" },
@@ -2366,6 +2366,11 @@ export default function DailyMovementClient() {
   const loadDatabase = useCallback(async () => {
     const response = await fetch("/api/daily-movement", { cache: "no-store" });
     const body: { movements?: DailyMovementRecord[]; error?: string } = await response.json();
+    if (response.status === 401) {
+      sessionStorage.setItem("smrt_redirect_after_login", window.location.pathname);
+      window.location.assign("/login");
+      throw new Error("Sesi login sudah berakhir.");
+    }
     if (!response.ok) throw new Error(body.error ?? "Gagal memuat data dari database.");
     if (!Array.isArray(body.movements)) throw new Error("Respons database tidak valid.");
     return body.movements.map(record => ({
@@ -2764,32 +2769,34 @@ export default function DailyMovementClient() {
       )}
 
       {/* ── Carrier selector ── */}
-      <div className="flex items-center gap-2 flex-wrap">
-        <button
-          onClick={() => setSelectedCarrier("ALL")}
-          className={`px-4 py-2 rounded-lg text-xs font-medium transition-colors ${
-            selectedCarrier === "ALL"
-              ? "bg-[#1a3353] text-white"
-              : "bg-white border border-gray-200 text-gray-600 hover:bg-gray-50"
-          }`}
-        >
-          Summary (All Carriers)
-        </button>
-        <span className="text-gray-300">|</span>
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {activeCarriers.map(carrier => (
+      <div className="overflow-hidden rounded-lg border border-gray-200 bg-white">
+        <div className="overflow-x-auto px-3 py-2">
+          <div className="grid w-max grid-flow-col grid-rows-2 gap-1.5" style={{ gridAutoColumns: "auto" }}>
             <button
-              key={carrier}
-              onClick={() => setSelectedCarrier(carrier)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                selectedCarrier === carrier
-                  ? "bg-[#1a3353] text-white"
-                  : "bg-white border border-gray-200 text-gray-600 hover:bg-gray-50"
+              onClick={() => setSelectedCarrier("ALL")}
+              className={`col-span-1 row-span-2 self-stretch whitespace-nowrap px-4 text-xs font-semibold transition-colors ${
+                selectedCarrier === "ALL"
+                  ? "rounded-md bg-[#1a3353] text-white"
+                  : "rounded-md border border-gray-200 bg-white text-[#1a3353] hover:bg-gray-50"
               }`}
             >
-              {carrier}
+              Summary
             </button>
-          ))}
+            {activeCarriers.map((carrier, index) => (
+              <button
+                key={carrier}
+                onClick={() => setSelectedCarrier(carrier)}
+                title={carrier}
+                className={`whitespace-nowrap rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  selectedCarrier === carrier
+                    ? "border-[#1a3353] bg-[#1a3353] text-white"
+                    : "border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50"
+                }`}
+              >
+                {carrier}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

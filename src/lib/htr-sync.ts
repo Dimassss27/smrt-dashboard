@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { CARRIERS, CONTAINER_TYPES, type ContainerCounts } from "@/types";
@@ -63,7 +64,7 @@ const carrierMap: Record<string, string> = {
   VSB: "VSB", "VSB&": "VSB", "VSB&B": "VSB", HGCL: "HGCL", WHL: "WHL", FCL: "FCL", ICON: "ICON", VAST: "VAST",
   LX: "LX", MUSKAN: "MUSKAN", MAXON: "MAXON", MXN: "MAXON", CARU: "CARU", FDL: "FDL", OZTL: "OZTL",
   TSLINE: "TSLINE", HKML: "HKML", SEALEAD: "SEALEAD", MOHILL: "MHL", CAI: "CAI",
-  TIL: "TIL", TGL: "TGL", NOBEL: "NOBEL", MWN: "MWN", KCA: "KCA", "KCA-S": "KCA", "KCA-V": "KCA", CULINES: "CULINES",
+  TIL: "TIL", TGL: "TGL", NOBEL: "NOBEL", MWN: "MWN", KCA: "KCA", "KCA-S": "KCA", "KCA-V": "KCA", "KCA-A": "KCA", DHC: "DHC", SLG: "SLG", CULINES: "CULINES",
   SGMW: "SGMW", EW: "EW", APL: "APL", CUL: "CULINES",
 };
 
@@ -119,6 +120,121 @@ function configuredJson(name: string): Record<string, unknown> {
   }
 }
 
+let refreshedHtrToken: string | null = null;
+
+function htrTokenFromPayload(payload: unknown): string | null {
+  if (!payload) return null;
+  if (typeof payload === "string") {
+    const value = payload.trim();
+    return value ? (value.toLowerCase().startsWith("bearer ") ? value : `Bearer ${value}`) : null;
+  }
+  if (Array.isArray(payload)) {
+    for (const item of payload) {
+      const token = htrTokenFromPayload(item);
+      if (token) return token;
+    }
+    return null;
+  }
+  if (typeof payload !== "object") return null;
+  const record = payload as Record<string, unknown>;
+  for (const key of ["token", "Token", "accessToken", "access_token", "jwt", "JWT", "Authorization", "authorization", "authToken", "AuthToken"] ) {
+    if (typeof record[key] === "string" && record[key].trim()) return htrTokenFromPayload(record[key]);
+  }
+  for (const key of ["Data", "data", "Result", "result"]) {
+    const token = htrTokenFromPayload(record[key]);
+    if (token) return token;
+  }
+  return null;
+}
+
+function htrTokenExpiry(token: string): number | null {
+  const raw = token.replace(/^Bearer\s+/i, "").trim();
+  const payloadPart = raw.split(".")[1];
+  if (!payloadPart) return null;
+  try {
+    const base64 = payloadPart.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const payload = JSON.parse(Buffer.from(padded, "base64").toString("utf8")) as Record<string, unknown>;
+    if (typeof payload.exp === "number") return payload.exp * 1000;
+    if (typeof payload.exp === "string" && /^\d+$/.test(payload.exp)) return Number(payload.exp) * 1000;
+    if (typeof payload.Expire === "string") {
+      const expiry = Date.parse(payload.Expire.replace(" ", "T"));
+      if (!Number.isNaN(expiry)) return expiry;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function htrTokenNeedsRefresh(token: string): boolean {
+  const expiry = htrTokenExpiry(token);
+  return expiry !== null && expiry <= Date.now() + 30 * 60 * 1000;
+}
+
+function isHtrAuthFailure(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  const record = payload as Record<string, unknown>;
+  const nested = record.Data && typeof record.Data === "object" ? record.Data as Record<string, unknown> : {};
+  const code = record.ErrorCode ?? record.errorCode ?? nested.ErrorCode ?? nested.errorCode;
+  const message = [record.Msg, record.Message, record.msg, record.message, nested.Msg, nested.Message]
+    .filter(value => typeof value === "string")
+    .join(" ")
+    .toLowerCase();
+  return code === 401 || message.includes("token") && (message.includes("expired") || message.includes("过期") || message.includes("kedaluwarsa") || message.includes("expire"));
+}
+
+function replaceHtrCredentials(value: unknown, username: string, password: string): unknown {
+  if (typeof value === "string") return value.replaceAll("{username}", username).replaceAll("{password}", password);
+  if (Array.isArray(value)) return value.map(item => replaceHtrCredentials(item, username, password));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, replaceHtrCredentials(item, username, password)]));
+  }
+  return value;
+}
+
+async function loginHtr(): Promise<string> {
+  const url = process.env.HTR_LOGIN_URL?.trim();
+  const username = process.env.HTR_USERNAME?.trim();
+  const password = process.env.HTR_PASSWORD?.trim();
+  if (!url || !username || !password) throw new Error("HTR username/password belum dikonfigurasi.");
+  const method = process.env.HTR_LOGIN_METHOD?.toUpperCase() || "POST";
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...configuredJson("HTR_LOGIN_HEADERS") };
+  const bodyOverride = configuredJson("HTR_LOGIN_BODY");
+  const loginPassword = process.env.HTR_LOGIN_PASSWORD_FORMAT?.trim().toLowerCase() === "md5"
+    ? createHash("md5").update(password).digest("hex")
+    : password;
+  const body = Object.assign(
+    {
+      [process.env.HTR_LOGIN_USERNAME_FIELD?.trim() || "UserName"]: username,
+      [process.env.HTR_LOGIN_PASSWORD_FIELD?.trim() || "Password"]: loginPassword,
+    },
+    replaceHtrCredentials(bodyOverride, username, password) as Record<string, unknown>,
+  );
+  const response = await fetch(url, {
+    method,
+    headers,
+    body: method === "GET" ? undefined : JSON.stringify(body),
+    cache: "no-store",
+  });
+  const payload: unknown = await response.json();
+  if (!response.ok) throw new Error(`Login HTR mengembalikan HTTP ${response.status}.`);
+  if (isHtrAuthFailure(payload)) throw new Error("Login HTR ditolak.");
+  const token = htrTokenFromPayload(payload);
+  if (!token) throw new Error("Respons login HTR tidak menyertakan token.");
+  refreshedHtrToken = token;
+  return token;
+}
+
+async function getHtrApiToken(): Promise<string | null> {
+  const token = refreshedHtrToken || process.env.HTR_API_TOKEN?.trim() || null;
+  if (!token) return null;
+  if (process.env.HTR_LOGIN_URL && process.env.HTR_USERNAME && process.env.HTR_PASSWORD && htrTokenNeedsRefresh(token)) {
+    return loginHtr();
+  }
+  return token;
+}
+
 function replaceDate(value: unknown, date: string): unknown {
   if (typeof value === "string") return value.replaceAll("{date}", date);
   if (Array.isArray(value)) return value.map(item => replaceDate(item, date));
@@ -157,20 +273,35 @@ async function requestHtr(direction: Direction, date: string): Promise<HtrRow[]>
   for (const [key, value] of Object.entries(configuredJson("HTR_API_HEADERS"))) {
     if (typeof value === "string") headers[key] = value;
   }
-  const apiToken = process.env.HTR_API_TOKEN?.trim();
+  let apiToken = await getHtrApiToken();
   if (apiToken) headers[process.env.HTR_API_TOKEN_HEADER?.trim() || "token"] = apiToken;
   const bodyOverride = process.env[direction === "in" ? "HTR_INBOUND_BODY" : "HTR_OUTBOUND_BODY"]
     ? configuredJson(direction === "in" ? "HTR_INBOUND_BODY" : "HTR_OUTBOUND_BODY")
     : {};
   const bodyConfig = { ...defaultBody(direction, date), ...replaceDate(bodyOverride, date) as Record<string, unknown> };
-  const response = await fetch(url, {
+  let response = await fetch(url, {
     method,
     headers,
     body: method === "GET" ? undefined : JSON.stringify(replaceDate(bodyConfig, date)),
     cache: "no-store",
   });
+  let payload: unknown = await response.json();
+  if (isHtrAuthFailure(payload) || response.status === 401) {
+    if (!process.env.HTR_LOGIN_URL || !process.env.HTR_USERNAME || !process.env.HTR_PASSWORD) {
+      throw new Error("Sesi HTR kedaluwarsa dan username/password login belum dikonfigurasi.");
+    }
+    refreshedHtrToken = null;
+    apiToken = await loginHtr();
+    headers[process.env.HTR_API_TOKEN_HEADER?.trim() || "token"] = apiToken;
+    response = await fetch(url, {
+      method,
+      headers,
+      body: method === "GET" ? undefined : JSON.stringify(replaceDate(bodyConfig, date)),
+      cache: "no-store",
+    });
+    payload = await response.json();
+  }
   if (!response.ok) throw new Error(`HTR ${direction.toUpperCase()} mengembalikan HTTP ${response.status}.`);
-  const payload: unknown = await response.json();
   const data = payload && typeof payload === "object" && "Data" in payload
     ? (payload as { Data?: { data?: unknown } }).Data?.data
     : payload && typeof payload === "object" && "data" in payload
@@ -210,9 +341,12 @@ function mapRows(rows: HtrRow[], direction: Direction, date: string): SyncItem[]
       : sizeMap[size] ?? sizeMap[normalizedSize];
     const field = activityMap[reason] ?? activityMap[reasonValue];
     const rowDate = datePart(direction === "in" ? row.GetInDate : row.GetOutDate);
-    if (!CARRIERS.includes(carrier as (typeof CARRIERS)[number])) {
-      issues.add(`carrier ${rawCarrier || "(kosong)"} -> ${carrier || "(kosong)"}`);
-    } else if (!containerType) {
+    if (!rawCarrier) {
+      issues.add("carrier (kosong)");
+    } else if (!CARRIERS.includes(carrier as (typeof CARRIERS)[number])) {
+      console.warn(`Unknown HTR carrier stored as raw code: ${rawCarrier}`);
+    }
+    if (!containerType) {
       issues.add(
         `container size=${JSON.stringify(row.CntrSize)} type=${JSON.stringify(row.CntrType)}`
         + ` reasonIn=${JSON.stringify(row.GetInReason)} reasonOut=${JSON.stringify(row.GetOutReason)}`

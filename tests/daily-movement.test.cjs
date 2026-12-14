@@ -379,6 +379,112 @@ test("database GET allows negative opening stock but rejects negative movement c
   assert.equal((await api.GET()).status, 500);
 });
 
+test("HTR sync refreshes an expired API token through configured login", async () => {
+  const operations = [];
+  const prisma = {
+    dailyMovement: {
+      findMany: async () => [],
+      upsert: args => args,
+    },
+    $transaction: async items => operations.push(...items),
+  };
+  const environmentNames = [
+    "HTR_API_URL", "HTR_API_METHOD", "HTR_API_HEADERS", "HTR_API_TOKEN", "HTR_API_TOKEN_HEADER",
+    "HTR_INBOUND_QUERY", "HTR_INBOUND_BODY", "HTR_OUTBOUND_QUERY", "HTR_OUTBOUND_BODY",
+    "HTR_LOGIN_URL", "HTR_LOGIN_METHOD", "HTR_LOGIN_USERNAME_FIELD", "HTR_LOGIN_PASSWORD_FIELD",
+    "HTR_USERNAME", "HTR_PASSWORD", "HTR_LOGIN_HEADERS", "HTR_LOGIN_BODY",
+  ];
+  const previousEnvironment = Object.fromEntries(environmentNames.map(name => [name, process.env[name]]));
+  for (const name of environmentNames) delete process.env[name];
+  process.env.HTR_API_METHOD = "POST";
+  process.env.HTR_API_URL = "http://htr.test/api/query";
+  process.env.HTR_LOGIN_URL = "http://htr.test/api/login";
+  process.env.HTR_USERNAME = "211432284341130448";
+  process.env.HTR_PASSWORD = "secret";
+  process.env.HTR_API_TOKEN = "Bearer expired-token";
+  let loginCalls = 0;
+  let htrCalls = 0;
+  const previousFetch = global.fetch;
+  global.fetch = async url => {
+    if (String(url).includes("/api/login")) {
+      loginCalls++;
+      return new Response(JSON.stringify({ Data: { token: "Bearer eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDM2ODUwODB9." } }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }
+    htrCalls++;
+    if (htrCalls === 1) {
+      return new Response(JSON.stringify({ Success: false, ErrorCode: 401, Msg: "token expired" }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ Data: { data: [] } }), {
+      status: 200, headers: { "Content-Type": "application/json" },
+    });
+  };
+  try {
+    const sync = loadTypescript("src/lib/htr-sync.ts", {
+      "@prisma/client": { Prisma: {} },
+      "@/lib/prisma": { prisma },
+      "@/types": types,
+    });
+    const result = await sync.syncHtrDate("2026-12-12");
+    assert.deepEqual(result, { date: "2026-12-12", rows: 0, carriers: 0 });
+    assert.equal(loginCalls, 1);
+    assert.equal(htrCalls, 3);
+  } finally {
+    global.fetch = previousFetch;
+    for (const name of environmentNames) {
+      if (previousEnvironment[name] === undefined) delete process.env[name];
+      else process.env[name] = previousEnvironment[name];
+    }
+  }
+});
+
+test("HTR sync preserves unknown carrier codes instead of stopping the batch", async () => {
+  const operations = [];
+  const prisma = {
+    dailyMovement: {
+      findMany: async () => [],
+      upsert: args => args,
+    },
+    $transaction: async items => operations.push(...items),
+  };
+  const previousFetch = global.fetch;
+  const environmentNames = ["HTR_API_URL", "HTR_API_METHOD", "HTR_API_HEADERS", "HTR_API_TOKEN", "HTR_API_TOKEN_HEADER", "HTR_INBOUND_QUERY", "HTR_INBOUND_BODY", "HTR_OUTBOUND_QUERY", "HTR_OUTBOUND_BODY"];
+  const previousEnvironment = Object.fromEntries(environmentNames.map(name => [name, process.env[name]]));
+  for (const name of environmentNames) delete process.env[name];
+  process.env.HTR_API_METHOD = "POST";
+  global.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    if (Object.hasOwn(body, "BeginGetInDate")) {
+      return new Response(JSON.stringify({ Data: { data: [{ CarrierCode: "NEW1", CntrSize: "20", CntrType: "GP", GetInReason: "RPI", GetInReasonValue: "Repo In", GetInDate: "2026-12-12" }] } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ Data: { data: [] } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  try {
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    const sync = loadTypescript("src/lib/htr-sync.ts", {
+      "@prisma/client": { Prisma: {} },
+      "@/lib/prisma": { prisma },
+      "@/types": types,
+    });
+    const result = await sync.syncHtrDate("2026-12-12");
+    assert.deepEqual(result, { date: "2026-12-12", rows: 1, carriers: 1 });
+    assert.equal(operations.length, 1);
+    assert.equal(operations[0].where.date_carrier.carrier, "NEW1");
+    assert.equal(operations[0].create.inOB["20"], 1);
+    console.warn = originalWarn;
+  } finally {
+    global.fetch = previousFetch;
+    for (const name of environmentNames) {
+      if (previousEnvironment[name] === undefined) delete process.env[name];
+      else process.env[name] = previousEnvironment[name];
+    }
+  }
+});
+
 test("HTR sync maps KCA-S and routes Sublease OUT to Free Use", async () => {
   const operations = [];
   const prisma = {

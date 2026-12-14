@@ -142,7 +142,7 @@ export const CARRIERS = [
   "WHL", "FCL", "SNG", "ICON", "VAST", "LX", "MUSKAN",
   "SAFETRANS", "MAXON", "MWN", "CARU", "FDL", "OZTL",
   "TSLINE", "HKML", "LKA", "SEALEAD", "TCLC", "MHL",
-  "TIL", "CAI", "TGL", "APL", "KCA-OVP", "KCA",
+  "TIL", "CAI", "TGL", "APL", "KCA-OVP", "KCA", "DHC", "SLG",
   "CULINES", "NOBEL", "SGMW", "EW",
 ] as const;
 

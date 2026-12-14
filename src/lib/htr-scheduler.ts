@@ -10,6 +10,7 @@ const state = globalThis as typeof globalThis & {
     timer: ReturnType<typeof setTimeout>;
     lastRunDate: string | null;
     syncedDate: string | null;
+    lastAttemptAt: number;
   };
 };
 
@@ -38,11 +39,18 @@ async function runTick(): Promise<void> {
     const today = `${now.year}-${now.month}-${now.day}`;
     const previousDate = getPreviousDate(timeZone);
 
-    if (now.hour === "00" && now.minute === "00" && state.htrScheduler?.lastRunDate !== today) {
+    const scheduler = state.htrScheduler!;
+    const hour = Number(now.hour);
+    const startupCatchUp = scheduler.syncedDate !== previousDate && hour >= 6;
+    const midnightRetry = hour >= 0 && hour < 6 && scheduler.lastRunDate !== today;
+    const syncDue = startupCatchUp || midnightRetry;
+    const canRetry = Date.now() - scheduler.lastAttemptAt >= 5 * 60 * 1000;
+    if (syncDue && canRetry) {
+      scheduler.lastAttemptAt = Date.now();
       try {
         const result = await syncHtrDate(previousDate);
-        state.htrScheduler!.lastRunDate = today;
-        state.htrScheduler!.syncedDate = previousDate;
+        scheduler.lastRunDate = today;
+        scheduler.syncedDate = previousDate;
         console.info("HTR daily sync completed", result);
       } catch (error) {
         console.error("HTR daily sync failed", error);
@@ -81,6 +89,7 @@ export function startHtrScheduler(): void {
     timer: setTimeout(runTick, 0),
     lastRunDate: null,
     syncedDate: null,
+    lastAttemptAt: 0,
   };
   console.info(`HTR scheduler started (${process.env.HTR_TIMEZONE || "Asia/Jakarta"})`);
 }

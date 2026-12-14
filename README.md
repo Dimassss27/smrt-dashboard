@@ -115,9 +115,25 @@ HTR_API_URL="http://jkt.smartidlogistics.com/Api/api/TCntrTask/CntrTaskWithTotal
 HTR_API_METHOD="POST"
 HTR_TIMEZONE="Asia/Jakarta"
 HTR_SYNC_SECRET="isi-secret-random-minimal-32-karakter"
-HTR_API_HEADERS='{"Authorization":"Bearer <token>"}'
+HTR_API_TOKEN_HEADER="Authorization"
+HTR_API_TOKEN="Bearer <token-fallback>"
+HTR_API_HEADERS='{}'
 HTR_INBOUND_QUERY='{}'
 HTR_OUTBOUND_QUERY='{}'
+
+# Auto-login HTR berdasarkan request login yang terlihat di Network browser.
+# Kosongkan jika belum ada endpoint login dan gunakan HTR_API_TOKEN manual.
+HTR_LOGIN_URL="http://10.2.188.10:8101/Api/api/SysUser/Login"
+HTR_LOGIN_METHOD="POST"
+HTR_LOGIN_USERNAME_FIELD="userName"
+HTR_LOGIN_PASSWORD_FIELD="userPass"
+HTR_LOGIN_PASSWORD_FORMAT="md5"
+HTR_USERNAME="<id-login-htr>"
+HTR_PASSWORD="<password-login-htr>"
+HTR_LOGIN_HEADERS='{"accept":"application/json, text/plain, */*","content-type":"application/json;charset=UTF-8","referer":"http://10.2.188.10:8101/"}'
+# Jika login memakai field/body tambahan, gunakan body JSON di sini.
+# Placeholder {username} dan {password} akan diganti otomatis.
+HTR_LOGIN_BODY='{}'
 # Body Inbound/Outbound sudah memiliki default sesuai request HTR.
 # Isi hanya jika request HTR Anda membutuhkan field tambahan.
 ```

@@ -117,7 +117,9 @@ export default function LoginPage() {
       setLoading(false);
       return;
     }
-    router.push("/dashboard/chat");
+    const redirect = sessionStorage.getItem("smrt_redirect_after_login");
+    sessionStorage.removeItem("smrt_redirect_after_login");
+    router.push(redirect?.startsWith("/dashboard/") ? redirect : "/dashboard/chat");
   };
 
   const selectedData = ROLE_DATA.find((r) => r.role === selectedRole);
