@@ -177,6 +177,17 @@ dan jadwal default pukul 07:00 setiap hari; setelah itu perubahan penerima
 dilakukan di dashboard. `SMTP_CC`, jika diisi, tetap dikirim sebagai CC tambahan
 dan hanya dapat diubah pada konfigurasi server.
 
+Untuk menjalankan server sebagai Windows Scheduled Task yang aktif saat login:
+
+```powershell
+npm run build
+npm run setup:windows
+```
+
+Task bernama `SMRT-AI-Dashboard-Server` menjalankan `next start`, mendengarkan port
+3000, dan merestart proses jika server berhenti. Setelah login Windows, jadwal
+Auto Email berjalan dari proses Next.js meski browser tidak dibuka.
+
 Jalankan `npm run db:migrate` dan `npm run db:generate` setelah update. Aplikasi
 harus tetap berjalan pada waktu yang dijadwalkan; jadwal yang terlewat saat
 aplikasi mati tidak dikirim otomatis kemudian. Email hanya dikirim jika ada data

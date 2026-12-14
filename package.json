@@ -6,6 +6,8 @@
     "dev": "next dev --turbopack",
     "build": "next build",
     "start": "next start",
+    "start:production": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-production-server.ps1",
+    "setup:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-windows-task.ps1",
     "lint": "next lint",
     "db:generate": "node scripts/prisma-cli.cjs generate",
     "db:migrate": "node scripts/prisma-cli.cjs migrate deploy",
