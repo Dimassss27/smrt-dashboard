@@ -1994,6 +1994,7 @@ const HTR_SIZE_MAP: Record<string, "20" | "40GP" | "40HC" | "40HR" | "45"> = {
   "20GP": "20",
   "20RF": "20",    // 20' Reefer counts as 20' box
   "20OT": "20",    // 20' Open Top counts as 20' box
+  "20FR": "20",
   "40GP": "40GP",
   "40HC": "40HC",
   "40HR": "40HR",

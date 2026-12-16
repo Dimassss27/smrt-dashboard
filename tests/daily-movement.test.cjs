@@ -379,6 +379,25 @@ test("database GET allows negative opening stock but rejects negative movement c
   assert.equal((await api.GET()).status, 500);
 });
 
+test("HTR IN 20FR is counted in the 20-foot column", () => {
+  const sync = loadTypescript("src/lib/htr-sync.ts", {
+    "@prisma/client": { Prisma: {} },
+    "@/lib/prisma": { prisma: {} },
+    "@/types": types,
+  }, "\nexport { mapRows };");
+  const items = sync.mapRows([{
+    CarrierCode: "SIT", CntrSize: "20", CntrType: "FR", GetInReason: "IM",
+    GetInDate: "2026-12-15 10:29:45",
+  }], "in", "2026-12-15");
+  assert.equal(items[0].counts.inImport["20"], 1);
+
+  const sheet = XLSX.utils.aoa_to_sheet([
+    ["Customer Code", "Size & Type", "Dtm In", "Act In"],
+    ["SIT", "20FR", "2026-12-15", "IM"],
+  ]);
+  assert.equal(client.parseHTRFile(sheet)[0].record.inImport["20"], 1);
+});
+
 test("HTR sync refreshes an expired API token through configured login", async () => {
   const operations = [];
   const prisma = {

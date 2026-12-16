@@ -69,7 +69,7 @@ const carrierMap: Record<string, string> = {
 };
 
 const sizeMap: Record<string, keyof ContainerCounts> = {
-  "20GP": "20", "20RF": "20", "20OT": "20", "40GP": "40GP", "40HC": "40HC",
+  "20GP": "20", "20RF": "20", "20OT": "20", "20FR": "20", "40GP": "40GP", "40HC": "40HC",
   "40HR": "40HR", "40FR": "40HR", "40FH": "40HR", "40OT": "40HR", "400H": "40HC", "45HC": "45", "45GP": "45",
 };
 
