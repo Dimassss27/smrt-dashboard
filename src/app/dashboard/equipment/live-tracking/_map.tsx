@@ -12,41 +12,68 @@ const STATUS_COLOR: Record<VehicleData["status"], string> = {
   offline: "#dc2626",
 };
 
-// ── Build truck DivIcon HTML ──────────────────────────────────────────────────
-function makeTruckHtml(status: VehicleData["status"], heading: number, name: string): string {
-  const bg = STATUS_COLOR[status];
+// ── Build truck 3D DivIcon HTML ───────────────────────────────────────────────
+function makeTruckHtml(status: VehicleData["status"], name: string): string {
+  const colors: Record<VehicleData["status"], { body: string; roof: string; shadow: string; ring: string }> = {
+    moving:  { body: "#2563eb", roof: "#1d4ed8", shadow: "#1e3a8a", ring: "#3b82f6" },
+    idle:    { body: "#d97706", roof: "#b45309", shadow: "#78350f", ring: "#f59e0b" },
+    stopped: { body: "#4b5563", roof: "#374151", shadow: "#1f2937", ring: "#6b7280" },
+    offline: { body: "#dc2626", roof: "#b91c1c", shadow: "#7f1d1d", ring: "#ef4444" },
+  };
+  const c = colors[status];
   const isMoving = status === "moving";
-
-  const pulse = isMoving
-    ? `<div style="position:absolute;inset:-7px;border-radius:50%;border:2px solid ${bg};opacity:0.35;animation:trk-pulse 1.8s ease-in-out infinite;pointer-events:none;"></div>`
-    : "";
-
-  const arrow = isMoving
-    ? `<div style="position:absolute;top:-12px;left:50%;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:10px solid ${bg};transform:translateX(-50%) rotate(${heading}deg);transform-origin:5px 21px;filter:drop-shadow(0 1px 1px rgba(0,0,0,0.3));"></div>`
-    : "";
-
   const shortName = name.length > 12 ? name.slice(0, 11) + "…" : name;
 
+  const pulse = isMoving
+    ? `<div style="position:absolute;inset:-8px;border-radius:50%;border:2.5px solid ${c.ring};opacity:0.4;animation:trk-pulse 1.6s ease-in-out infinite;pointer-events:none;"></div>
+       <div style="position:absolute;inset:-16px;border-radius:50%;border:2px solid ${c.ring};opacity:0.15;animation:trk-pulse 1.6s ease-in-out 0.4s infinite;pointer-events:none;"></div>`
+    : "";
+
+  // 3D isometric truck using CSS/SVG — matches the blue truck shape in your image
+  const truckSvg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="44" height="32" viewBox="0 0 88 56">
+      <!-- Shadow / ground -->
+      <ellipse cx="44" cy="52" rx="30" ry="5" fill="rgba(0,0,0,0.18)"/>
+
+      <!-- Main body (cargo box) - right face (dark) -->
+      <polygon points="58,10 76,20 76,42 58,42" fill="${c.shadow}"/>
+      <!-- Main body (cargo box) - top face -->
+      <polygon points="20,4 58,4 76,20 38,20" fill="${c.roof}"/>
+      <!-- Main body (cargo box) - front face -->
+      <polygon points="20,4 38,20 38,42 20,42" fill="${c.body}"/>
+      <!-- Front cab - right dark -->
+      <polygon points="20,20 20,42 10,36 10,24" fill="${c.shadow}"/>
+      <!-- Front cab - front face -->
+      <polygon points="8,14 20,4 20,42 8,38" fill="${c.body}" opacity="0.9"/>
+      <!-- Windshield -->
+      <polygon points="10,16 20,8 20,22 10,26" fill="rgba(180,220,255,0.75)"/>
+      <!-- Wheels -->
+      <ellipse cx="16" cy="42" rx="6" ry="3.5" fill="#1f2937"/>
+      <ellipse cx="16" cy="42" rx="3.5" ry="2" fill="#6b7280"/>
+      <ellipse cx="58" cy="42" rx="6" ry="3.5" fill="#1f2937"/>
+      <ellipse cx="58" cy="42" rx="3.5" ry="2" fill="#6b7280"/>
+      <ellipse cx="72" cy="42" rx="6" ry="3.5" fill="#1f2937"/>
+      <ellipse cx="72" cy="42" rx="3.5" ry="2" fill="#6b7280"/>
+      <!-- Headlight -->
+      <ellipse cx="8" cy="28" rx="2.5" ry="2" fill="#fef08a" opacity="0.9"/>
+      <!-- Door line -->
+      <line x1="12" y1="22" x2="12" y2="38" stroke="rgba(0,0,0,0.2)" stroke-width="1"/>
+      <!-- Cargo lines -->
+      <line x1="30" y1="20" x2="30" y2="42" stroke="rgba(0,0,0,0.12)" stroke-width="0.8"/>
+      <line x1="44" y1="4" x2="44" y2="42" stroke="rgba(255,255,255,0.08)" stroke-width="0.8"/>
+    </svg>`;
+
   return `
-    <style>.trk-icon{display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer}
-    @keyframes trk-pulse{0%,100%{transform:scale(1);opacity:.35}50%{transform:scale(1.5);opacity:.1}}</style>
+    <style>
+      .trk-icon{display:flex;flex-direction:column;align-items:center;gap:2px;cursor:pointer;filter:drop-shadow(0 3px 6px rgba(0,0,0,0.3))}
+      @keyframes trk-pulse{0%,100%{transform:scale(1);opacity:.4}50%{transform:scale(1.5);opacity:.08}}
+    </style>
     <div class="trk-icon">
-      <div style="position:relative;width:36px;height:36px;">
-        ${pulse}${arrow}
-        <div style="position:relative;z-index:2;width:36px;height:36px;border-radius:50%;background:${bg};border:3px solid rgba(255,255,255,0.9);box-shadow:0 2px 8px rgba(0,0,0,0.4);display:flex;align-items:center;justify-content:center;overflow:hidden;">
-          <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="white">
-            <rect x="6" y="2" width="12" height="10" rx="2.5"/>
-            <rect x="5" y="11" width="14" height="9" rx="1.5"/>
-            <rect x="8" y="1" width="8" height="2" rx="1"/>
-            <rect x="7" y="19" width="10" height="2" rx="1"/>
-            <rect x="3" y="4" width="3" height="5" rx="1" fill="rgba(0,0,0,0.3)"/>
-            <rect x="3" y="14" width="3" height="5" rx="1" fill="rgba(0,0,0,0.3)"/>
-            <rect x="18" y="4" width="3" height="5" rx="1" fill="rgba(0,0,0,0.3)"/>
-            <rect x="18" y="14" width="3" height="5" rx="1" fill="rgba(0,0,0,0.3)"/>
-          </svg>
-        </div>
+      <div style="position:relative;width:44px;height:32px;">
+        ${pulse}
+        <div style="position:relative;z-index:2;">${truckSvg}</div>
       </div>
-      <div style="background:rgba(26,51,83,0.88);color:#fff;font-size:9px;font-weight:700;padding:2px 5px;border-radius:4px;white-space:nowrap;letter-spacing:0.4px;box-shadow:0 1px 3px rgba(0,0,0,0.35);pointer-events:none;">${shortName}</div>
+      <div style="background:rgba(15,23,42,0.85);color:#fff;font-size:9px;font-weight:700;padding:2px 6px;border-radius:4px;white-space:nowrap;letter-spacing:0.5px;box-shadow:0 1px 4px rgba(0,0,0,0.4);pointer-events:none;margin-top:-2px;">${shortName}</div>
     </div>`;
 }
 
@@ -139,6 +166,19 @@ export default function TrackingMap({ vehicles, selected, onSelect }: Props) {
   );
 }
 
+// ── Helper: format DMS coordinates ───────────────────────────────────────────
+function toDMS(lat: number, lng: number): string {
+  const fmt = (val: number, pos: string, neg: string) => {
+    const d = Math.abs(val);
+    const deg = Math.floor(d);
+    const minFull = (d - deg) * 60;
+    const min = Math.floor(minFull);
+    const sec = ((minFull - min) * 60).toFixed(2);
+    return `${deg}°${String(min).padStart(2,"0")}'${sec}"${val >= 0 ? pos : neg}`;
+  };
+  return `${fmt(lat, "N", "S")},${fmt(lng, "E", "W")}`;
+}
+
 // ── Helper: add markers ───────────────────────────────────────────────────────
 function addMarkers(
   L: typeof LeafletType,
@@ -149,25 +189,102 @@ function addMarkers(
   vehicles.forEach(v => {
     const icon = L.divIcon({
       className:   "",
-      html:        makeTruckHtml(v.status, v.heading, v.name),
-      iconSize:    [36, 58],
-      iconAnchor:  [18, 36],
-      popupAnchor: [0, -40],
+      html:        makeTruckHtml(v.status, v.name),
+      iconSize:    [44, 56],
+      iconAnchor:  [22, 32],
+      popupAnchor: [0, -36],
     });
 
-    L.marker([v.lat, v.lng], { icon, zIndexOffset: v.status === "moving" ? 500 : 0 })
-      .bindPopup(`
-        <div style="font-size:12px;min-width:160px;line-height:1.6">
-          <div style="font-weight:700;color:#1a3353;margin-bottom:4px">${v.name}</div>
-          <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px">
-            <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${STATUS_COLOR[v.status]};flex-shrink:0"></span>
-            <span style="color:#374151">${v.statusStr ?? v.status}</span>
+    // Status badge
+    const statusBadge: Record<VehicleData["status"], string> = {
+      moving:  `<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#22c55e;margin-right:6px;flex-shrink:0;"></span><span style="color:#16a34a;font-weight:600;">Moving</span>`,
+      idle:    `<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#f59e0b;margin-right:6px;flex-shrink:0;"></span><span style="color:#d97706;font-weight:600;">Idling</span>`,
+      stopped: `<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#6b7280;margin-right:6px;flex-shrink:0;"></span><span style="color:#374151;font-weight:600;">Stopped</span>`,
+      offline: `<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#ef4444;margin-right:6px;flex-shrink:0;"></span><span style="color:#dc2626;font-weight:600;">Offline</span>`,
+    };
+
+    // Format coords DMS
+    const dms = toDMS(v.lat, v.lng);
+    const latDec = v.lat.toFixed(6);
+    const lngDec = v.lng.toFixed(6);
+
+    // Duration from statusStr
+    const duration = v.statusStr ? v.statusStr.replace(/^(Moving|Idling|Parking|Offline):\s*/i, "") : "";
+
+    // Build reverse-geocode address link (opens OpenStreetMap)
+    const osmLink = `https://www.openstreetmap.org/?mlat=${v.lat}&mlon=${v.lng}#map=17/${v.lat}/${v.lng}`;
+
+    const popupHtml = `
+      <div style="font-family:ui-sans-serif,system-ui,sans-serif;width:270px;font-size:12px;">
+        <!-- Header -->
+        <div style="padding:10px 12px 8px;border-bottom:1px solid #f1f5f9;">
+          <div style="font-size:15px;font-weight:700;color:#0f172a;">${v.name}</div>
+          <div style="font-size:10px;color:#94a3b8;margin-top:1px;">${v.imei}</div>
+        </div>
+
+        <!-- Status row -->
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#f8fafc;border-bottom:1px solid #f1f5f9;">
+          <div style="display:flex;align-items:center;">
+            ${statusBadge[v.status]}
+            <span style="color:#475569;font-size:11px;margin-left:2px;">(ACC: ${v.ignition ? "ON" : "OFF"})</span>
           </div>
-          ${v.speed > 0 ? `<div style="color:#6b7280">🚀 ${v.speed} km/j</div>` : ""}
-          ${(v.mileage ?? 0) > 0 ? `<div style="color:#6b7280">📍 ${(v.mileage ?? 0).toFixed(1)} km hari ini</div>` : ""}
-          <div style="color:#9ca3af;font-size:10px;margin-top:4px">${new Date(v.lastUpdate).toLocaleString("id-ID")}</div>
-          <div style="color:#9ca3af;font-size:10px">IMEI: ${v.imei}</div>
-        </div>`)
+          ${duration ? `<span style="color:#64748b;font-size:11px;font-weight:500;">${duration}</span>` : ""}
+        </div>
+
+        <!-- Address & Coords -->
+        <div style="padding:10px 12px;border-bottom:1px solid #f1f5f9;">
+          <div style="color:#94a3b8;font-size:10px;font-weight:500;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">Address</div>
+          <div style="color:#0f172a;font-weight:600;line-height:1.4;margin-bottom:8px;">
+            ${v.address
+              ? v.address
+              : `<a href="${osmLink}" target="_blank" style="color:#2563eb;text-decoration:none;">📍 Lihat di OpenStreetMap ↗</a>`}
+          </div>
+          <div style="color:#94a3b8;font-size:10px;font-weight:500;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">Coordinates</div>
+          <div style="color:#1e40af;font-weight:600;font-size:11px;">${dms}</div>
+          <div style="color:#64748b;font-size:10px;margin-top:1px;">${latDec}, ${lngDec}</div>
+        </div>
+
+        <!-- Device info -->
+        <div style="padding:10px 12px;border-bottom:1px solid #f1f5f9;">
+          <div style="color:#94a3b8;font-size:10px;font-weight:500;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;">Device</div>
+          <table style="width:100%;border-collapse:collapse;">
+            <tr>
+              <td style="color:#64748b;padding:2px 0;font-size:11px;">Device type</td>
+              <td style="color:#0f172a;font-weight:600;text-align:right;font-size:11px;">${v.mcType ?? "—"}</td>
+            </tr>
+            <tr>
+              <td style="color:#64748b;padding:2px 0;font-size:11px;">Last online</td>
+              <td style="color:#0f172a;font-weight:600;text-align:right;font-size:11px;">${new Date(v.lastUpdate).toLocaleString("id-ID")}</td>
+            </tr>
+            <tr>
+              <td style="color:#64748b;padding:2px 0;font-size:11px;">GPS Signal</td>
+              <td style="color:#16a34a;font-weight:600;text-align:right;font-size:11px;">GPS</td>
+            </tr>
+          </table>
+        </div>
+
+        <!-- Today's Activity -->
+        <div style="padding:10px 12px;">
+          <div style="color:#94a3b8;font-size:10px;font-weight:500;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;">Today's Activity</div>
+          <table style="width:100%;border-collapse:collapse;">
+            <tr>
+              <td style="color:#64748b;padding:2px 0;font-size:11px;">Today's mileage</td>
+              <td style="color:#0f172a;font-weight:600;text-align:right;font-size:11px;">${v.mileage !== undefined && v.mileage > 0 ? v.mileage.toFixed(2) + " km" : "N/A"}</td>
+            </tr>
+            <tr>
+              <td style="color:#64748b;padding:2px 0;font-size:11px;">Speed</td>
+              <td style="color:#0f172a;font-weight:600;text-align:right;font-size:11px;">${v.speed > 0 ? v.speed + " km/h" : "0 km/h"}</td>
+            </tr>
+          </table>
+        </div>
+      </div>`;
+
+    L.marker([v.lat, v.lng], { icon, zIndexOffset: v.status === "moving" ? 500 : 0 })
+      .bindPopup(popupHtml, {
+        maxWidth: 290,
+        minWidth: 270,
+        className: "trk-popup",
+      })
       .on("click", () => onSelect(v))
       .addTo(map);
   });
