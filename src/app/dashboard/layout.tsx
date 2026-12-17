@@ -13,6 +13,7 @@ const PAGE_META: Record<string, { title: string; subtitle: string }> = {
   "/dashboard/billing":                    { title: "Rekap Billing",       subtitle: "Finance · Finance & Billing" },
   "/dashboard/containers":                 { title: "Invoice Jatuh Tempo", subtitle: "Finance · Finance & Billing" },
   "/dashboard/equipment/daily-movement":   { title: "Daily Movement",      subtitle: "Equipment · Equipment & Depot" },
+  "/dashboard/equipment/live-tracking":    { title: "Live Tracking",        subtitle: "Equipment · Equipment & Depot" },
 };
 
 const ROLE_PAGE_META: Record<string, Record<string, { title: string; subtitle: string }>> = {

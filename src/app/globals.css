@@ -67,3 +67,6 @@ body {
     background: radial-gradient(circle at bottom left, var(--navy) 18px, white 18.5px);
   }
 }
+
+/* ── Leaflet map styles ── */
+@import "leaflet/dist/leaflet.css";

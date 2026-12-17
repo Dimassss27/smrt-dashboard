@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   MessageSquare, FileText, Box, LayoutDashboard,
   Users, Zap, X, ChevronLeft, ChevronRight,
-  LogOut, User, Clock, AlertCircle, TrendingUp, Mail,
+  LogOut, User, Clock, AlertCircle, TrendingUp, Mail, MapPin,
 } from "lucide-react";
 import { useApp } from "@/contexts/AppContext";
 import type { UserRole } from "@/types";
@@ -18,10 +18,12 @@ const ROLE_NAV: Record<UserRole, NavItem[]> = {
     { label: "Rekap Billing",       href: "/dashboard/billing",    icon: <FileText size={16} /> },
     { label: "Status Prepayment",   href: "/dashboard/overview",   icon: <Clock size={16} /> },
     { label: "Invoice Jatuh Tempo", href: "/dashboard/containers", icon: <AlertCircle size={16} /> },
+    { label: "Live Tracking",   href: "/dashboard/equipment/live-tracking", icon: <MapPin size={16} /> },
     { label: "AI Chat",             href: "/dashboard/chat",       icon: <MessageSquare size={16} /> },
   ],
   equipment: [
     { label: "Daily Movement",  href: "/dashboard/equipment/daily-movement",    icon: <TrendingUp size={16} /> },
+    { label: "Live Tracking",   href: "/dashboard/equipment/live-tracking",     icon: <MapPin size={16} /> },
     { label: "Auto Email",      href: "/dashboard/equipment/auto-email",        icon: <Mail size={16} /> },
     { label: "AI Chat",         href: "/dashboard/chat",                        icon: <MessageSquare size={16} /> },
   ],
@@ -39,10 +41,11 @@ const ROLE_NAV: Record<UserRole, NavItem[]> = {
     { label: "AI Chat",    href: "/dashboard/chat",     icon: <MessageSquare size={16} /> },
   ],
   it: [
-    { label: "Overview",     href: "/dashboard/overview", icon: <LayoutDashboard size={16} /> },
-    { label: "Kelola Akun",  href: "/dashboard/users",    icon: <Users size={16} /> },
-    { label: "Auto Email",   href: "/dashboard/equipment/auto-email", icon: <Mail size={16} /> },
-    { label: "AI Chat",      href: "/dashboard/chat",     icon: <MessageSquare size={16} /> },
+    { label: "Overview",        href: "/dashboard/overview", icon: <LayoutDashboard size={16} /> },
+    { label: "Kelola Akun",     href: "/dashboard/users",    icon: <Users size={16} /> },
+    { label: "Auto Email",      href: "/dashboard/equipment/auto-email",    icon: <Mail size={16} /> },
+    { label: "Live Tracking",   href: "/dashboard/equipment/live-tracking", icon: <MapPin size={16} /> },
+    { label: "AI Chat",         href: "/dashboard/chat",     icon: <MessageSquare size={16} /> },
   ],
   surveyor: [
     { label: "Overview",   href: "/dashboard/overview", icon: <LayoutDashboard size={16} /> },
