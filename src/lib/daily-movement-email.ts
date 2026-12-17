@@ -65,6 +65,7 @@ export async function sendDailyMovementReport(date: string, scheduledRecipients?
     port,
     secure: process.env.SMTP_SECURE === "true",
     auth: { user: required("SMTP_USER"), pass: required("SMTP_PASSWORD") },
+    tls: { rejectUnauthorized: process.env.SMTP_TLS_REJECT_UNAUTHORIZED !== "false" },
   });
   const cc = process.env.SMTP_CC ? list("SMTP_CC") : undefined;
   await transporter.sendMail({

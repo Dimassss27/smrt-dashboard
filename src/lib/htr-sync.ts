@@ -69,16 +69,37 @@ const carrierMap: Record<string, string> = {
 };
 
 const sizeMap: Record<string, keyof ContainerCounts> = {
-  "20GP": "20", "20RF": "20", "20OT": "20", "20FR": "20", "40GP": "40GP", "40HC": "40HC",
-  "40HR": "40HR", "40FR": "40HR", "40FH": "40HR", "40OT": "40HR", "400H": "40HC", "45HC": "45", "45GP": "45",
+  // 20'
+  "20GP": "20", "20RF": "20", "20OT": "20", "20FR": "20",
+  "20HC": "20", "20HQ": "20", "20DV": "20", "20SH": "20",
+  // 40' GP
+  "40GP": "40GP", "40DV": "40GP", "40ST": "40GP",
+  // 40' HC
+  "40HC": "40HC", "40HQ": "40HC", "400H": "40HC",
+  // 40' HR/FR/OT
+  "40HR": "40HR", "40FR": "40HR", "40FH": "40HR", "40OT": "40HR", "40OH": "40HR",
+  "40RF": "40HR", "40RH": "40HR",
+  // 45'
+  "45HC": "45", "45GP": "45", "45HQ": "45",
 };
 
 const activityMap: Record<string, MovementField> = {
-  IM: "inImport", IMPORT: "inImport", OB: "inOB", ON: "inOnHire", OH: "inOnHire", ONHIRE: "inOnHire",
-  RPI: "inOB", REPOIN: "inOB",
-  EX: "outExport", EXP: "outExport", EXPORT: "outExport", REPO: "outRepo", RE: "outRepo",
-  RPO: "outRepo", FU: "outFreeUse", FREEUSE: "outFreeUse", FREE: "outFreeUse",
+  // IN — Import
+  IM: "inImport", IMPORT: "inImport", IMP: "inImport",
+  // IN — OB (Overland / Backload)
+  OB: "inOB", RPI: "inOB", REPOIN: "inOB",
+  // IN — On Hire
+  ON: "inOnHire", OH: "inOnHire", ONHIRE: "inOnHire",
+  // IN — CE (Container Entry / Gate-in dari luar depot)
+  CE: "inImport", CEIN: "inImport", GATEIN: "inImport",
+  // OUT — Export
+  EX: "outExport", EXP: "outExport", EXPORT: "outExport",
+  // OUT — Repo
+  REPO: "outRepo", RE: "outRepo", RPO: "outRepo",
+  // OUT — Free Use / Sub-lease
+  FU: "outFreeUse", FREEUSE: "outFreeUse", FREE: "outFreeUse",
   FRE: "outFreeUse", SL: "outFreeUse", SUBLEASE: "outFreeUse",
+  // OUT — Off Hire
   OFF: "outOffHire", OFH: "outOffHire", OFHIRE: "outOffHire", OFFHIRE: "outOffHire",
 };
 
@@ -347,18 +368,23 @@ function mapRows(rows: HtrRow[], direction: Direction, date: string): SyncItem[]
       console.warn(`Unknown HTR carrier stored as raw code: ${rawCarrier}`);
     }
     if (!containerType) {
+      console.warn(
+        `[HTR] Skip baris tidak dikenal: container size=${JSON.stringify(row.CntrSize)} type=${JSON.stringify(row.CntrType)}`
+        + ` -> ${normalizedSize || "(kosong)"}`,
+      );
       issues.add(
         `container size=${JSON.stringify(row.CntrSize)} type=${JSON.stringify(row.CntrType)}`
-        + ` reasonIn=${JSON.stringify(row.GetInReason)} reasonOut=${JSON.stringify(row.GetOutReason)}`
-        + ` dateIn=${JSON.stringify(row.GetInDate)} dateOut=${JSON.stringify(row.GetOutDate)}`
         + ` -> ${normalizedSize || "(kosong)"}`,
       );
     }
     else if (!field || (direction === "in" && !IN_FIELDS.includes(field as (typeof IN_FIELDS)[number]))
       || (direction === "out" && !OUT_FIELDS.includes(field as (typeof OUT_FIELDS)[number]))) {
+      console.warn(`[HTR] Skip activity tidak dikenal: ${direction} activity "${reason || reasonValue || "(kosong)"}"`);
       issues.add(`${direction} activity ${reason || reasonValue || "(kosong)"}`);
-    } else if (rowDate !== date) issues.add(`${direction} date ${rowDate || "(kosong)"}`);
-    else {
+    } else if (rowDate !== date) {
+      // baris tanggal berbeda — skip saja, bukan error
+      console.warn(`[HTR] Skip baris tanggal berbeda: rowDate=${rowDate} vs requested=${date}`);
+    } else {
       const key = `${date}|${carrier}`;
       const item = aggregated.get(key) ?? {
         date, carrier, directions: [], counts: {
@@ -371,7 +397,13 @@ function mapRows(rows: HtrRow[], direction: Direction, date: string): SyncItem[]
       aggregated.set(key, item);
     }
   }
-  if (issues.size) throw new Error(`Data HTR ${direction.toUpperCase()} tidak dapat dipetakan: ${[...issues].slice(0, 10).join(", ")}.`);
+  // Warn saja — jangan throw, agar satu kode asing tidak gagalkan seluruh sync
+  if (issues.size) {
+    console.warn(
+      `[HTR] ${direction.toUpperCase()} ${date}: ${issues.size} jenis baris di-skip`
+      + ` (${[...issues].slice(0, 5).join("; ")})`,
+    );
+  }
   return [...aggregated.values()];
 }
 
@@ -389,6 +421,14 @@ export async function syncHtrDate(date: string): Promise<{ date: string; rows: n
         for (const type of CONTAINER_TYPES) existing.counts[field][type] += item.counts[field][type];
       }
     }
+  }
+
+  // Buang item yang semua movement-nya nol — tidak ada aktivitas hari itu, tidak perlu disimpan
+  for (const [key, item] of items) {
+    const hasAnyMovement = [...IN_FIELDS, ...OUT_FIELDS].some(
+      field => CONTAINER_TYPES.some(type => item.counts[field][type] > 0),
+    );
+    if (!hasAnyMovement) items.delete(key);
   }
   const carriers = [...items.values()].map(item => item.carrier);
   const [existingRecords, previousRecords] = await Promise.all([

@@ -2454,8 +2454,16 @@ export default function DailyMovementClient() {
     return selectedMonth ? allRows.filter(row => row.date.startsWith(selectedMonth)) : allRows;
   }, [allRecords, selectedCarrier, selectedMonth]);
 
-  // Get dates and latest date info (within filtered month)
-  const dates = useMemo(() => [...new Set(rows.map(r => r.date))].sort((a, b) => b.localeCompare(a)), [rows]);
+  // Get dates and latest date info (within filtered month) — only dates with actual movement
+  const dates = useMemo(() => {
+    const movementFields: MovementField[] = ["inImport", "inOB", "inOnHire", "outExport", "outRepo", "outFreeUse", "outOffHire"];
+    const activeDates = new Set(
+      rows
+        .filter(row => movementFields.some(f => CONTAINER_TYPES.some(t => row[f][t] !== 0)))
+        .map(r => r.date),
+    );
+    return [...activeDates].sort((a, b) => b.localeCompare(a));
+  }, [rows]);
   const latestDate = dates[0] ?? "";
   const latestRow = rows.find(r => r.date === latestDate);
 
