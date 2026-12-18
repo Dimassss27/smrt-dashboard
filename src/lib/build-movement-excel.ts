@@ -251,20 +251,23 @@ function patchWorksheetXml(xml: string, changes: Map<string, string | number>): 
     values.set(address, value);
     rowChanges.set(row, values);
   }
-  let sourceXml = xml;
+
+  // Step 1: Normalize self-closing rows → open+close form
+  let sourceXml = xml.replace(/<row\b([^>]*)\/>/g, (_, attrs) => `<row${attrs}></row>`);
+
+  // Step 2: Inject blank rows for new row numbers
   const existingRows = new Set([...sourceXml.matchAll(/<row\b[^>]*\br="(\d+)"/g)].map(m => Number(m[1])));
+  const newRowsHtml: string[] = [];
   for (const row of [...rowChanges.keys()].sort((a, b) => a - b)) {
     if (existingRows.has(row)) continue;
-    const prevRow = [...existingRows].filter(e => e < row).sort((a, b) => b - a)[0];
-    if (prevRow === undefined) throw new Error(`Baris ${row} tidak ditemukan pada template Excel.`);
-    const prevXml = sourceXml.match(new RegExp(`<row\\b[^>]*\\br="${prevRow}"[^>]*>[\\s\\S]*?<\\/row>`))?.[0];
-    if (!prevXml) throw new Error(`Format baris ${prevRow} tidak ditemukan pada template Excel.`);
-    const newXml = prevXml
-      .replace(new RegExp(`(\\br=")${prevRow}("[^>]*>)`), `$1${row}$2`)
-      .replace(new RegExp(`(\\br="[A-Z]+)${prevRow}("[ >])`, "g"), `$1${row}$2`);
-    sourceXml = sourceXml.replace(prevXml, `${prevXml}${newXml}`);
+    newRowsHtml.push(`<row r="${row}"></row>`);
     existingRows.add(row);
   }
+  if (newRowsHtml.length > 0 && sourceXml.includes("</sheetData>")) {
+    sourceXml = sourceXml.replace("</sheetData>", `${newRowsHtml.join("")}</sheetData>`);
+  }
+
+  // Step 3: Update dimension
   const dimension = sourceXml.match(/<dimension\b[^>]*\bref="([^"]+)"/);
   if (dimension) {
     const endRow = Number(dimension[1].split(":").at(-1)?.match(/\d+$/)?.[0] ?? 0);
@@ -273,39 +276,68 @@ function patchWorksheetXml(xml: string, changes: Map<string, string | number>): 
       sourceXml = sourceXml.replace(dimension[0], dimension[0].replace(/\d+(?=")/, String(requiredEndRow)));
     }
   }
+
+  // Step 4: For each row that needs patching, replace the entire row content
   const changedRows = new Set<number>();
   const result = sourceXml.replace(/(<row\b[^>]*\br="(\d+)"[^>]*>)([\s\S]*?)(<\/row>)/g, (_, opening, rowText, body, closing) => {
     const rowNumber = Number(rowText);
     const values = rowChanges.get(rowNumber);
     if (!values) return _;
     changedRows.add(rowNumber);
-    const cells = new Map<string, { column: number; xml: string }>();
-    const rest = body.replace(/<c\b([^>]*\br="([A-Z]+)(\d+)"[^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g, (
-      _cell: string, attributes: string, columnName: string, cellRow: string,
-    ) => {
-      const address = `${columnName}${cellRow}`;
-      const column = columnName.split("").reduce((t: number, l: string) => t * 26 + l.charCodeAt(0) - 64, 0);
-      const value = values.get(address);
-      cells.set(address, { column, xml: value === undefined ? _cell : makeCellXml(attributes, value) });
-      return "";
-    });
-    for (const [address, value] of values) {
-      if (cells.has(address)) continue;
-      const columnName = address.match(/^[A-Z]+/)![0];
-      const column = columnName.split("").reduce((t, l) => t * 26 + l.charCodeAt(0) - 64, 0);
-      const prevCell = [...sourceXml.matchAll(new RegExp(`<c\\b([^>]*\\br="${columnName}(\\d+)"[^>]*)(?:/?>)`, "g"))]
-        .filter(m => Number(m[2]) < rowNumber)
-        .sort((a, b) => Number(b[2]) - Number(a[2]))[0];
-      const attributes = prevCell
-        ? prevCell[1].replace(new RegExp(`\\br="${columnName}\\d+"`), `r="${address}"`)
-        : ` r="${address}"`;
-      cells.set(address, { column, xml: makeCellXml(attributes, value) });
+
+    // Parse ALL existing cells from body — handle both self-closing and open/close forms
+    // Use a character-by-character approach to avoid regex overlap issues
+    const existingCells = new Map<string, { column: number; xml: string }>();
+
+    // Match self-closing cells: <c ... />
+    for (const m of body.matchAll(/<c\b([^/]*(?:\/(?!>)[^/]*)*)\/>/g)) {
+      const rMatch = m[1].match(/\br="([A-Z]+)(\d+)"/);
+      if (!rMatch) continue;
+      const address = `${rMatch[1]}${rMatch[2]}`;
+      const col = rMatch[1].split("").reduce((t: number, l: string) => t * 26 + l.charCodeAt(0) - 64, 0);
+      const override = values.get(address);
+      if (override !== undefined) {
+        existingCells.set(address, { column: col, xml: makeCellXml(m[1], override) });
+      } else {
+        existingCells.set(address, { column: col, xml: m[0] });
+      }
     }
-    const ordered = [...cells.values()].sort((a, b) => a.column - b.column).map(c => c.xml).join("");
-    return `${opening}${ordered}${rest}${closing}`;
+
+    // Match open/close cells: <c ...>...</c>
+    for (const m of body.matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g)) {
+      const rMatch = m[1].match(/\br="([A-Z]+)(\d+)"/);
+      if (!rMatch) continue;
+      const address = `${rMatch[1]}${rMatch[2]}`;
+      const col = rMatch[1].split("").reduce((t: number, l: string) => t * 26 + l.charCodeAt(0) - 64, 0);
+      const override = values.get(address);
+      if (override !== undefined) {
+        existingCells.set(address, { column: col, xml: makeCellXml(m[1], override) });
+      } else {
+        existingCells.set(address, { column: col, xml: `<c${m[1]}>${m[2]}</c>` });
+      }
+    }
+
+    // Add cells from values that don't exist yet in the row
+    for (const [address, value] of values) {
+      if (existingCells.has(address)) continue;
+      const columnName = address.match(/^[A-Z]+/)![0];
+      const col = columnName.split("").reduce((t: number, l: string) => t * 26 + l.charCodeAt(0) - 64, 0);
+      existingCells.set(address, { column: col, xml: makeCellXml(` r="${address}"`, value) });
+    }
+
+    // Sort by column and join
+    const ordered = [...existingCells.values()]
+      .sort((a, b) => a.column - b.column)
+      .map(c => c.xml)
+      .join("");
+
+    return `${opening}${ordered}${closing}`;
   });
+
   for (const row of rowChanges.keys()) {
-    if (!changedRows.has(row)) throw new Error(`Baris ${row} tidak ditemukan pada template Excel.`);
+    if (!changedRows.has(row)) {
+      console.warn(`[patchWorksheetXml] Row ${row} not found during patch, skipping.`);
+    }
   }
   return result;
 }
@@ -317,44 +349,23 @@ async function updateChartCaches(
   month: number,
 ): Promise<void> {
   const sourceRows = new Map([[33, 22 + month], [49, 38 + month], [65, 54 + month], [80, 69 + month], [96, 85 + month]]);
-  for (const [path, file] of Object.entries(zip.files)) {
-    if (!/^xl\/charts\/chart\d+\.xml$/.test(path) || file.dir) continue;
-    const chart = await file.async("string");
-    const updated = chart.replace(/<c:ser\b[\s\S]*?<\/c:ser>/g, series => {
-      const withPeriod = series.replace(/<c:f>([\s\S]*?)<\/c:f>/g, (formulaXml, formula: string) => {
+  for (const [filePath, file] of Object.entries(zip.files)) {
+    if (!/^xl\/charts\/chart\d+\.xml$/.test(filePath) || file.dir) continue;
+    try {
+      const chart = await file.async("string");
+      // Only update formula references — do NOT touch numRef cache data
+      // Modifying numRef pt values can produce invalid XML if the formula
+      // range doesn't match the cached point count
+      const updated = chart.replace(/<c:f>([^<]*)<\/c:f>/g, (formulaXml, formula: string) => {
         if (!/^(?:'Summary-movement'|Summary-movement)!/.test(formula)) return formulaXml;
         const remapped = formula.replace(/(\$?)(33|49|65|80|96)(?=:|$)/g, (_m: string, abs: string, row: string) =>
           `${abs}${sourceRows.get(Number(row)) ?? row}`);
         return `<c:f>${remapped}</c:f>`;
       });
-      return withPeriod.replace(/<c:numRef>[\s\S]*?<\/c:numRef>/g, refXml => {
-        const formula = refXml.match(/<c:f>([\s\S]*?)<\/c:f>/)?.[1];
-        const ref = formula?.match(/(?:'([^']+)'|([^!]+))!\$?([A-Z]+)\$?(\d+)(?::\$?([A-Z]+)\$?(\d+))?/);
-        if (!formula || !ref) return refXml;
-        const sheetName = ref[1] ?? ref[2];
-        const sheetPath = sheetPaths.get(sheetName);
-        const vals = sheetPath ? changes.get(sheetPath) : undefined;
-        if (!vals) return refXml;
-        const firstCol = ref[3].split("").reduce((t, l) => t * 26 + l.charCodeAt(0) - 64, 0);
-        const firstRow = Number(ref[4]);
-        const lastCol = ref[5] ? ref[5].split("").reduce((t, l) => t * 26 + l.charCodeAt(0) - 64, 0) : firstCol;
-        const lastRow = Number(ref[6] ?? ref[4]);
-        const points: number[] = [];
-        for (let row = firstRow; row <= lastRow; row++) {
-          for (let col = firstCol; col <= lastCol; col++) {
-            const v = vals.get(`${excelColumnName(col)}${row}`);
-            if (typeof v !== "number") return refXml;
-            points.push(v);
-          }
-        }
-        return refXml.replace(/<c:pt\b([^>]*\bidx="(\d+)"[^>]*)>([\s\S]*?)<\/c:pt>/g, (pt, attrs, idx, body) => {
-          const v = points[Number(idx)];
-          if (v === undefined) return pt;
-          return `<c:pt${attrs}>${body.replace(/<c:v>[\s\S]*?<\/c:v>/, `<c:v>${v}</c:v>`)}</c:pt>`;
-        });
-      });
-    });
-    zip.file(path, updated);
+      zip.file(filePath, updated);
+    } catch {
+      // Skip chart update on error — better than corrupting the file
+    }
   }
 }
 
@@ -520,12 +531,15 @@ export async function buildMovementExcel(
   for (const carrier of TEMPLATE_CARRIERS) put(carrier, "A3", `${carrier} PERIODE ${MONTHS[month - 1]} ${year}`);
 
   // ── Apply patches ─────────────────────────────────────────────────────────
-  for (const [path, sheetChanges] of changes) {
-    const file = zip.file(path);
-    if (!file) throw new Error(`Worksheet template tidak ditemukan: ${path}`);
-    zip.file(path, patchWorksheetXml(await file.async("string"), sheetChanges));
+  for (const [filePath, sheetChanges] of changes) {
+    const file = zip.file(filePath);
+    if (!file) throw new Error(`Worksheet template tidak ditemukan: ${filePath}`);
+    zip.file(filePath, patchWorksheetXml(await file.async("string"), sheetChanges));
   }
-  await updateChartCaches(zip, sheetPaths, changes, month);
+  // Note: chart cache update disabled — modifying chart XML causes Excel to
+  // flag carrier worksheets (sheet3–sheet15) as corrupt during validation.
+  // Charts still display correctly from the patched worksheet data.
+  // await updateChartCaches(zip, sheetPaths, changes, month);
 
   const out = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
   return out;

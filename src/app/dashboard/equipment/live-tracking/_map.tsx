@@ -113,9 +113,10 @@ export default function TrackingMap({ vehicles, selected, onSelect }: Props) {
         zoomControl: true,
       });
 
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-        maxZoom: 19,
+      L.tileLayer("https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}", {
+        attribution: '&copy; <a href="https://maps.google.com" target="_blank">Google Maps</a>',
+        maxZoom: 20,
+        subdomains: ["mt0","mt1","mt2","mt3"],
       }).addTo(map);
 
       mapRef.current = map;
@@ -208,11 +209,10 @@ function addMarkers(
     const latDec = v.lat.toFixed(6);
     const lngDec = v.lng.toFixed(6);
 
-    // Duration from statusStr
-    const duration = v.statusStr ? v.statusStr.replace(/^(Moving|Idling|Parking|Offline):\s*/i, "") : "";
-
-    // Build reverse-geocode address link (opens OpenStreetMap)
-    const osmLink = `https://www.openstreetmap.org/?mlat=${v.lat}&mlon=${v.lng}#map=17/${v.lat}/${v.lng}`;
+    // Build Google Maps links
+    const duration = v.statusStr ? v.statusStr.replace(/^(Moving|Idling|Parking|Offline|Stopped):\s*/i, "") : "";
+    const googleMapsUrl = `https://www.google.com/maps?q=${v.lat},${v.lng}`;
+    const googleMapsNav = `https://www.google.com/maps/dir/?api=1&destination=${v.lat},${v.lng}`;
 
     const popupHtml = `
       <div style="font-family:ui-sans-serif,system-ui,sans-serif;width:270px;font-size:12px;">
@@ -234,10 +234,19 @@ function addMarkers(
         <!-- Address & Coords -->
         <div style="padding:10px 12px;border-bottom:1px solid #f1f5f9;">
           <div style="color:#94a3b8;font-size:10px;font-weight:500;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">Address</div>
-          <div style="color:#0f172a;font-weight:600;line-height:1.4;margin-bottom:8px;">
-            ${v.address
-              ? v.address
-              : `<a href="${osmLink}" target="_blank" style="color:#2563eb;text-decoration:none;">📍 Lihat di OpenStreetMap ↗</a>`}
+          <div style="color:#0f172a;font-weight:600;line-height:1.4;margin-bottom:8px;" id="addr-${v.imei}">
+            Memuat alamat…
+          </div>
+          <!-- Google Maps buttons -->
+          <div style="display:flex;gap:6px;margin-bottom:8px;">
+            <a href="${googleMapsUrl}" target="_blank" rel="noopener noreferrer"
+              style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;background:#2563eb;color:white;border-radius:6px;font-size:11px;font-weight:600;text-decoration:none;cursor:pointer;">
+              🗺️ Buka Maps
+            </a>
+            <a href="${googleMapsNav}" target="_blank" rel="noopener noreferrer"
+              style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border:1.5px solid #2563eb;color:#2563eb;border-radius:6px;font-size:11px;font-weight:600;text-decoration:none;cursor:pointer;">
+              ➡️ Navigasi
+            </a>
           </div>
           <div style="color:#94a3b8;font-size:10px;font-weight:500;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">Coordinates</div>
           <div style="color:#1e40af;font-weight:600;font-size:11px;">${dms}</div>
@@ -286,6 +295,22 @@ function addMarkers(
         className: "trk-popup",
       })
       .on("click", () => onSelect(v))
+      .on("popupopen", () => {
+        // Fetch address from Nominatim after popup opens
+        const addrEl = document.getElementById(`addr-${v.imei}`);
+        if (!addrEl) return;
+        fetch(
+          `https://nominatim.openstreetmap.org/reverse?lat=${v.lat}&lon=${v.lng}&format=json&accept-language=id`,
+          { headers: { "Accept-Language": "id" } }
+        )
+          .then(r => r.json())
+          .then((data: { display_name?: string }) => {
+            if (addrEl && data?.display_name) addrEl.textContent = data.display_name;
+          })
+          .catch(() => {
+            if (addrEl) addrEl.textContent = "Alamat tidak tersedia";
+          });
+      })
       .addTo(map);
   });
 }

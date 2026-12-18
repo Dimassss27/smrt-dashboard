@@ -499,6 +499,26 @@ function toDMS(lat: number, lng: number): string {
 }
 
 function VehicleDetailPanel({ vehicle: v, onClose }: { vehicle: VehicleData; onClose: () => void }) {
+  const [address, setAddress] = useState<string>(v.address ?? "");
+  const [loadingAddr, setLoadingAddr] = useState(false);
+
+  // Reverse geocode via Nominatim on mount
+  useEffect(() => {
+    if (address) return; // already have address
+    setLoadingAddr(true);
+    fetch(
+      `https://nominatim.openstreetmap.org/reverse?lat=${v.lat}&lon=${v.lng}&format=json&accept-language=id`,
+      { headers: { "Accept-Language": "id" } }
+    )
+      .then(r => r.json())
+      .then((data: { display_name?: string }) => {
+        if (data?.display_name) setAddress(data.display_name);
+      })
+      .catch(() => {/* silent fail */})
+      .finally(() => setLoadingAddr(false));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [v.imei]);
+
   const statusConfig = {
     moving:  { dot: "bg-green-500", text: "text-green-700", bg: "bg-green-50",  label: "Moving"  },
     idle:    { dot: "bg-amber-400", text: "text-amber-700", bg: "bg-amber-50",  label: "Idling"  },
@@ -508,7 +528,10 @@ function VehicleDetailPanel({ vehicle: v, onClose }: { vehicle: VehicleData; onC
 
   const duration = v.statusStr?.replace(/^(Moving|Idling|Parking|Offline|Stopped):\s*/i, "") ?? "";
   const dms = toDMS(v.lat, v.lng);
-  const osmUrl = `https://www.openstreetmap.org/?mlat=${v.lat}&mlon=${v.lng}#map=17/${v.lat}/${v.lng}`;
+
+  // Google Maps links
+  const googleMapsUrl  = `https://www.google.com/maps?q=${v.lat},${v.lng}`;
+  const googleMapsNav  = `https://www.google.com/maps/dir/?api=1&destination=${v.lat},${v.lng}`;
 
   return (
     <div className="flex flex-col h-full overflow-y-auto">
@@ -538,18 +561,42 @@ function VehicleDetailPanel({ vehicle: v, onClose }: { vehicle: VehicleData; onC
       {/* Address & Coordinates */}
       <div className="px-4 py-3 border-b border-gray-100">
         <div className="text-[10px] text-gray-400 font-semibold uppercase tracking-wide mb-1.5">Address</div>
-        {v.address ? (
-          <div className="text-xs font-semibold text-[#0f172a] leading-5">{v.address}</div>
-        ) : (
-          <a href={osmUrl} target="_blank" rel="noreferrer"
-            className="text-xs text-blue-600 hover:underline font-medium">
-            📍 Lihat di OpenStreetMap ↗
-          </a>
-        )}
-        <div className="mt-2.5">
-          <div className="flex items-center justify-between mb-1">
-            <div className="text-[10px] text-gray-400 font-semibold uppercase tracking-wide">Coordinates</div>
+
+        {loadingAddr ? (
+          <div className="flex items-center gap-1.5 text-xs text-gray-400">
+            <div className="w-3 h-3 border border-gray-300 border-t-blue-400 rounded-full animate-spin" />
+            Mengambil alamat…
           </div>
+        ) : address ? (
+          <div className="text-xs font-semibold text-[#0f172a] leading-5">{address}</div>
+        ) : (
+          <div className="text-xs text-gray-400 italic">Alamat tidak tersedia</div>
+        )}
+
+        {/* Google Maps buttons */}
+        <div className="flex gap-2 mt-2.5">
+          <a
+            href={googleMapsUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-blue-600 text-white text-[10px] font-semibold hover:bg-blue-700 transition-colors"
+          >
+            <MapPin size={11} />
+            Buka di Maps
+          </a>
+          <a
+            href={googleMapsNav}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-blue-200 text-blue-600 text-[10px] font-semibold hover:bg-blue-50 transition-colors"
+          >
+            <Navigation size={11} />
+            Navigasi
+          </a>
+        </div>
+
+        <div className="mt-3">
+          <div className="text-[10px] text-gray-400 font-semibold uppercase tracking-wide mb-1">Coordinates</div>
           <div className="text-xs font-bold text-blue-700">{dms}</div>
           <div className="text-[10px] text-gray-500 mt-0.5">{v.lat.toFixed(6)}, {v.lng.toFixed(6)}</div>
         </div>
