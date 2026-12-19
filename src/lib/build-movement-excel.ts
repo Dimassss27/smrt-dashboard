@@ -59,11 +59,11 @@ const CARRIER_ALIASES: Record<string, string> = {
 };
 
 const SUMMARY_BLOCKS = [
-  { header: 20, firstData: 23, width: 6, inFields: ["inImport"] as MovementField[], outFields: ["outExport"] as MovementField[] },
-  { header: 36, firstData: 39, width: 6, inFields: ["inOB"] as MovementField[], outFields: ["outRepo"] as MovementField[] },
-  { header: 52, firstData: 55, width: 6, inFields: ["inOnHire"] as MovementField[], outFields: ["outOffHire"] as MovementField[] },
-  { header: 67, firstData: 70, width: 3, inFields: [] as MovementField[], outFields: ["outFreeUse"] as MovementField[] },
-  { header: 83, firstData: 86, width: 6, inFields: ["inImport", "inOB", "inOnHire"] as MovementField[], outFields: ["outExport", "outRepo", "outFreeUse", "outOffHire"] as MovementField[] },
+  { firstData: 23, lastData: 34, width: 6, inFields: ["inImport"] as MovementField[], outFields: ["outExport"] as MovementField[] },
+  { firstData: 39, lastData: 50, width: 6, inFields: ["inOB"] as MovementField[], outFields: ["outRepo"] as MovementField[] },
+  { firstData: 55, lastData: 66, width: 6, inFields: ["inOnHire"] as MovementField[], outFields: ["outOffHire"] as MovementField[] },
+  { firstData: 70, lastData: 81, width: 3, inFields: [] as MovementField[], outFields: ["outFreeUse"] as MovementField[] },
+  { firstData: 86, lastData: 97, width: 6, inFields: ["inImport", "inOB", "inOnHire"] as MovementField[], outFields: ["outExport", "outRepo", "outFreeUse", "outOffHire"] as MovementField[] },
 ];
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -229,6 +229,29 @@ function makeCellXml(attributes: string, value: string | number): string {
   return `<c${safeAttributes} t="inlineStr"><is><t>${text}</t></is></c>`;
 }
 
+async function applySummaryMonthFill(zip: JSZip): Promise<void> {
+  const stylesFile = zip.file("xl/styles.xml");
+  if (!stylesFile) throw new Error("Style workbook tidak ditemukan.");
+  const stylesXml = await stylesFile.async("string");
+  const cellXfsMatch = stylesXml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/);
+  if (!cellXfsMatch) throw new Error("Cell styles workbook tidak valid.");
+
+  let styleIndex = 0;
+  const updatedCellXfs = cellXfsMatch[1].replace(/<xf\b[^>]*\/?>/g, (style) => {
+    const currentIndex = styleIndex++;
+    if (currentIndex !== 107 && currentIndex !== 108) return style;
+    const withBlueFill = style.replace(/\bfillId="\d+"/, 'fillId="3"');
+    if (/\bapplyFill="[^"]*"/.test(withBlueFill)) {
+      return withBlueFill.replace(/\bapplyFill="[^"]*"/, 'applyFill="1"');
+    }
+    return withBlueFill.endsWith("/>")
+      ? `${withBlueFill.slice(0, -2)} applyFill="1"/>`
+      : `${withBlueFill.slice(0, -1)} applyFill="1">`;
+  });
+
+  zip.file("xl/styles.xml", stylesXml.replace(cellXfsMatch[1], updatedCellXfs));
+}
+
 function findDateRows(xml: string): number[] {
   const dates: { row: number; serial: number }[] = [];
   for (const rowMatch of xml.matchAll(/<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/g)) {
@@ -241,7 +264,7 @@ function findDateRows(xml: string): number[] {
   return dates.sort((a, b) => a.serial - b.serial).map(d => d.row);
 }
 
-function patchWorksheetXml(xml: string, changes: Map<string, string | number>): string {
+function patchWorksheetXml(xml: string, changes: Map<string, string | number>, inheritMissingStyles = false): string {
   const rowChanges = new Map<number, Map<string, string | number>>();
   for (const [address, value] of changes) {
     const match = address.match(/^([A-Z]+)(\d+)$/);
@@ -285,44 +308,61 @@ function patchWorksheetXml(xml: string, changes: Map<string, string | number>): 
     if (!values) return _;
     changedRows.add(rowNumber);
 
-    // Parse ALL existing cells from body — handle both self-closing and open/close forms
-    // Use a character-by-character approach to avoid regex overlap issues
+    // Parse ALL existing cells from body using a single linear scan
+    // to avoid overlap between self-closing and open/close regex patterns
     const existingCells = new Map<string, { column: number; xml: string }>();
-
-    // Match self-closing cells: <c ... />
-    for (const m of body.matchAll(/<c\b([^/]*(?:\/(?!>)[^/]*)*)\/>/g)) {
-      const rMatch = m[1].match(/\br="([A-Z]+)(\d+)"/);
-      if (!rMatch) continue;
+    let pos = 0;
+    while (pos < body.length) {
+      // Find next <c opening
+      const cStart = body.indexOf("<c", pos);
+      if (cStart < 0) break;
+      // Check it's actually a cell tag (followed by space, > or /)
+      const nextCh = body[cStart + 2];
+      if (nextCh !== " " && nextCh !== ">" && nextCh !== "/") { pos = cStart + 1; continue; }
+      // Find end of opening tag
+      const tagEnd = body.indexOf(">", cStart);
+      if (tagEnd < 0) break;
+      const isSelfClosing = body[tagEnd - 1] === "/";
+      const openTag = body.slice(cStart, tagEnd + 1);
+      const attrs = isSelfClosing ? openTag.slice(2, -2) : openTag.slice(2, -1);
+      const rMatch = attrs.match(/\br="([A-Z]+)(\d+)"/);
+      if (!rMatch) { pos = tagEnd + 1; continue; }
       const address = `${rMatch[1]}${rMatch[2]}`;
       const col = rMatch[1].split("").reduce((t: number, l: string) => t * 26 + l.charCodeAt(0) - 64, 0);
-      const override = values.get(address);
-      if (override !== undefined) {
-        existingCells.set(address, { column: col, xml: makeCellXml(m[1], override) });
+      let cellXml: string;
+      if (isSelfClosing) {
+        cellXml = openTag;
+        pos = tagEnd + 1;
       } else {
-        existingCells.set(address, { column: col, xml: m[0] });
+        const closeTag = "</c>";
+        const closePos = body.indexOf(closeTag, tagEnd);
+        if (closePos < 0) { pos = tagEnd + 1; continue; }
+        cellXml = body.slice(cStart, closePos + closeTag.length);
+        pos = closePos + closeTag.length;
       }
+      const override = values.get(address);
+      existingCells.set(address, {
+        column: col,
+        xml: override !== undefined ? makeCellXml(attrs, override) : cellXml,
+      });
     }
 
-    // Match open/close cells: <c ...>...</c>
-    for (const m of body.matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g)) {
-      const rMatch = m[1].match(/\br="([A-Z]+)(\d+)"/);
-      if (!rMatch) continue;
-      const address = `${rMatch[1]}${rMatch[2]}`;
-      const col = rMatch[1].split("").reduce((t: number, l: string) => t * 26 + l.charCodeAt(0) - 64, 0);
-      const override = values.get(address);
-      if (override !== undefined) {
-        existingCells.set(address, { column: col, xml: makeCellXml(m[1], override) });
-      } else {
-        existingCells.set(address, { column: col, xml: `<c${m[1]}>${m[2]}</c>` });
-      }
-    }
-
-    // Add cells from values that don't exist yet in the row
+    // Add cells from values that don't exist in this row
     for (const [address, value] of values) {
       if (existingCells.has(address)) continue;
       const columnName = address.match(/^[A-Z]+/)![0];
       const col = columnName.split("").reduce((t: number, l: string) => t * 26 + l.charCodeAt(0) - 64, 0);
-      existingCells.set(address, { column: col, xml: makeCellXml(` r="${address}"`, value) });
+      let inheritedStyle = "";
+      if (inheritMissingStyles && rowNumber > 1) {
+        const previousRowNumber = rowNumber - 1;
+        const previousRow = sourceXml.match(new RegExp(`<row\\b[^>]*\\br="${previousRowNumber}"[^>]*>([\\s\\S]*?)<\\/row>`))?.[1];
+        const previousCell = previousRow?.match(new RegExp(`<c\\b[^>]*\\br="${columnName}${previousRowNumber}"[^>]*\\/?\\s*>`))?.[0];
+        inheritedStyle = previousCell?.match(/\bs="[^"]+"/)?.[0] ?? "";
+      }
+      existingCells.set(address, {
+        column: col,
+        xml: makeCellXml(` r="${address}"${inheritedStyle ? ` ${inheritedStyle}` : ""}`, value),
+      });
     }
 
     // Sort by column and join
@@ -415,21 +455,37 @@ export async function buildMovementExcel(
   for (let summaryMonth = 1; summaryMonth <= 12; summaryMonth++) {
     const ym = `${year}-${String(summaryMonth).padStart(2, "0")}`;
     const monthly = monthRecords.get(ym) ?? [];
-    const movFields: MovementField[] = ["inImport", "inOB", "inOnHire", "outExport", "outRepo", "outFreeUse", "outOffHire"];
-    const latestMovement = monthly.reduce(
-      (latest, r) => movFields.some(f => COUNT_KEYS.some(k => r[f][k] !== 0)) && r.date > latest ? r.date : latest,
-      "",
-    );
-    const isCurrentMonth = year === today.getFullYear() && summaryMonth === today.getMonth() + 1;
-    const dataDay = isCurrentMonth && latestMovement ? Number(latestMovement.slice(-2)) : daysInMonth(year, summaryMonth);
-    const dataDate = excelSerial(year, summaryMonth, dataDay);
 
     for (const block of SUMMARY_BLOCKS) {
       const row = block.firstData + summaryMonth - 1;
+      if (row > block.lastData) continue;
+
+      // For completed months: use last day of month
+      // For current month: use latest date with actual movement data
+      const isCurrentMonth = year === today.getFullYear() && summaryMonth === today.getMonth() + 1;
+      let displayDate: string;
+      if (isCurrentMonth) {
+        // Find latest date that has any movement
+        const movFields: MovementField[] = ["inImport", "inOB", "inOnHire", "outExport", "outRepo", "outFreeUse", "outOffHire"];
+        const latestWithData = monthly.reduce(
+          (latest, r) => movFields.some(f => COUNT_KEYS.some(k => r[f][k] !== 0)) && r.date > latest ? r.date : latest,
+          "",
+        );
+        const latestDay = latestWithData
+          ? Number(latestWithData.slice(-2))
+          : daysInMonth(year, summaryMonth);
+        // Format as "DD-MMM-YY" string so Excel always shows it as text date
+        const moAbbr = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][summaryMonth - 1];
+        displayDate = `${String(latestDay).padStart(2,"0")}-${moAbbr}-${String(year).slice(-2)}`;
+      } else {
+        // Last day of month as "DD-MMM-YY"
+        const lastDay = daysInMonth(year, summaryMonth);
+        const moAbbr = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][summaryMonth - 1];
+        displayDate = `${String(lastDay).padStart(2,"0")}-${moAbbr}-${String(year).slice(-2)}`;
+      }
+
       put("Summary-movement", `B${row}`, year);
-      put("Summary-movement", `C${row}`, dataDate);
-      put("Summary-movement", `KE${row}`, year);
-      put("Summary-movement", `KF${row}`, dataDate);
+      put("Summary-movement", `C${row}`, displayDate);
 
       for (let i = 0; i < SUMMARY_CARRIERS.length; i++) {
         const carrier = CARRIER_ALIASES[SUMMARY_CARRIERS[i]] ?? SUMMARY_CARRIERS[i];
@@ -455,11 +511,13 @@ export async function buildMovementExcel(
       if (block.width === 6) put("Summary-movement", `${excelColumnName(totalCol + 3)}${row}`, teu(totalIn));
     }
 
-    for (let i = 0; i < 19; i++) {
-      const carrier = CARRIER_ALIASES[SUMMARY_CARRIERS[i]] ?? SUMMARY_CARRIERS[i];
-      const inC = sumCounts(monthly, carrier, ["inImport", "inOB", "inOnHire"]);
-      const outC = sumCounts(monthly, carrier, ["outExport", "outRepo", "outFreeUse", "outOffHire"]);
-      put("Summary-movement", `${excelColumnName(293 + i)}${23 + summaryMonth - 1}`, box(inC) + box(outC));
+    if (summaryMonth <= 11) {
+      for (let i = 0; i < 19; i++) {
+        const carrier = CARRIER_ALIASES[SUMMARY_CARRIERS[i]] ?? SUMMARY_CARRIERS[i];
+        const inC = sumCounts(monthly, carrier, ["inImport", "inOB", "inOnHire"]);
+        const outC = sumCounts(monthly, carrier, ["outExport", "outRepo", "outFreeUse", "outOffHire"]);
+        put("Summary-movement", `${excelColumnName(293 + i)}${23 + summaryMonth - 1}`, box(inC) + box(outC));
+      }
     }
   }
 
@@ -531,14 +589,92 @@ export async function buildMovementExcel(
   for (const carrier of TEMPLATE_CARRIERS) put(carrier, "A3", `${carrier} PERIODE ${MONTHS[month - 1]} ${year}`);
 
   // ── Apply patches ─────────────────────────────────────────────────────────
+  // Pre-fix Summary-movement: fix styles for December rows so they look like
+  // the active month rows (blue background, borders) instead of blank rows
+  const summaryFilePath = sheetPaths.get("Summary-movement");
+  if (summaryFilePath) {
+    const summaryFile = zip.file(summaryFilePath);
+    if (summaryFile) {
+      let sx = await summaryFile.async("string");
+
+      // Fix cell styles: B blank (s="81") → year style (s="106"), C blank (s="82") → date style (s="108")
+      sx = sx.replace(/(<c\b[^>]*\br="B\d+"[^>]*)s="81"/g, '$1s="106"');
+      sx = sx.replace(/(<c\b[^>]*\br="C\d+"[^>]*)s="82"/g, '$1s="108"');
+
+      // Fix cell AND row styles for December rows so they match the active-month rows
+      // Mapping derived from template: blank_style → real_style per block
+      const blockStyleFixes: Array<{
+        decRow: number;
+        rowTag: string;
+        styleMap: Record<string, string>;
+      }> = [
+        {
+          decRow: 34,
+          rowTag: '<row r="34" spans="2:311" s="76" customFormat="1" ht="13.5" thickBot="1">',
+          styleMap: { "81": "170", "82": "170", "83": "170", "88": "172", "92": "170" },
+        },
+        {
+          decRow: 50,
+          rowTag: '<row r="50" spans="2:289" s="78" customFormat="1" ht="15.75" thickBot="1">',
+          styleMap: { "81": "106", "82": "107", "83": "84", "86": "84" },
+        },
+        {
+          decRow: 66,
+          rowTag: '<row r="66" spans="2:289" s="78" customFormat="1" ht="15.75" thickBot="1">',
+          styleMap: { "86": "85" },
+        },
+        {
+          decRow: 81,
+          rowTag: '<row r="81" spans="2:294" s="78" customFormat="1" ht="15.75" thickBot="1">',
+          styleMap: { "86": "84" },
+        },
+        {
+          decRow: 97,
+          rowTag: '<row r="97" spans="2:294" s="78" customFormat="1" ht="15.75" thickBot="1">',
+          styleMap: {},
+        },
+      ];
+
+      for (const { decRow, rowTag, styleMap } of blockStyleFixes) {
+        // 1. Fix row opening tag
+        sx = sx.replace(new RegExp(`<row\\b[^>]*\\br="${decRow}"[^>]*>`), rowTag);
+        // If row doesn't exist, inject before </sheetData>
+        if (!sx.includes(`r="${decRow}"`)) {
+          sx = sx.replace("</sheetData>", `${rowTag}</row></sheetData>`);
+        }
+
+        // 2. Fix cell styles within this row
+        // Replace cells in row decRow: s="XX" → s="YY" using styleMap
+        sx = sx.replace(
+          new RegExp(`(${rowTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]*?<\\/row>)`),
+          (rowContent) => {
+            let fixed = rowContent;
+            for (const [from, to] of Object.entries(styleMap)) {
+              fixed = fixed.replace(new RegExp(`s="${from}"`, "g"), `s="${to}"`);
+            }
+            return fixed;
+          },
+        );
+      }
+
+      zip.file(summaryFilePath, sx);
+    }
+  }
+
   for (const [filePath, sheetChanges] of changes) {
     const file = zip.file(filePath);
     if (!file) throw new Error(`Worksheet template tidak ditemukan: ${filePath}`);
-    zip.file(filePath, patchWorksheetXml(await file.async("string"), sheetChanges));
+    zip.file(filePath, patchWorksheetXml(await file.async("string"), sheetChanges, filePath === summaryFilePath));
   }
+
+  await applySummaryMonthFill(zip);
+
+  // Remove calcChain.xml — it caches formula calculation order and becomes
+  // invalid after we patch cell values. Excel will rebuild it on first open.
+  zip.remove("xl/calcChain.xml");
+
   // Note: chart cache update disabled — modifying chart XML causes Excel to
-  // flag carrier worksheets (sheet3–sheet15) as corrupt during validation.
-  // Charts still display correctly from the patched worksheet data.
+  // flag carrier worksheets as corrupt. Charts still work from worksheet data.
   // await updateChartCaches(zip, sheetPaths, changes, month);
 
   const out = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });

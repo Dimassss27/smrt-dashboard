@@ -117,6 +117,7 @@ const client = loadTypescript(
   { "@/types": types },
   "\nexport { parseHTRFile, calculateStockRecords, buildTableRows, buildCalendarRecords, exportToExcel, buildSummaryMovementPreview, buildSummaryDetailsPreview };",
 );
+const movementExcel = loadTypescript("src/lib/build-movement-excel.ts", { "@/types": types });
 
 function database() {
   let rows = new Map();
@@ -255,6 +256,49 @@ test("Excel export includes month-to-date totals and REPO IN in monthly summary"
     global.document = OriginalDocument;
     URL.createObjectURL = OriginalCreateObjectURL;
     URL.revokeObjectURL = OriginalRevokeObjectURL;
+  }
+});
+
+test("emailed Excel keeps blue December month cells and bottom borders", async () => {
+  const template = fs.readFileSync(path.join(root, "public/templates/smrt-daily-movement-template.xlsx"));
+  const output = await movementExcel.buildMovementExcel(template, [], [], "2026-12");
+  const zip = await JSZip.loadAsync(output);
+  const workbookXml = await zip.file("xl/workbook.xml").async("string");
+  const relationshipsXml = await zip.file("xl/_rels/workbook.xml.rels").async("string");
+  const sheetAttributes = [...workbookXml.matchAll(/<sheet\b([^>]*)\/?\s*>/g)]
+    .map(match => match[1]).find(attributes => /\bname="Summary-movement"/.test(attributes));
+  const relationshipId = sheetAttributes?.match(/\br:id="([^"]+)"/)?.[1];
+  const relationshipAttributes = [...relationshipsXml.matchAll(/<Relationship\b([^>]*)\/?\s*>/g)]
+    .map(match => match[1]).find(attributes => attributes.includes(`Id="${relationshipId}"`));
+  const target = relationshipAttributes?.match(/\bTarget="([^"]+)"/)?.[1];
+  const summaryPath = target?.startsWith("/") ? target.slice(1) : `xl/${target}`;
+  const summary = await zip.file(summaryPath).async("string");
+  const styles = await zip.file("xl/styles.xml").async("string");
+  const cellXfs = styles.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/)?.[1] ?? "";
+  const cellStyles = cellXfs.split("<xf ").slice(1).map(style => style.slice(0, style.indexOf(">")));
+  const fillsXml = styles.match(/<fills\b[^>]*>([\s\S]*?)<\/fills>/)?.[1] ?? "";
+  const fills = fillsXml.split("<fill>").slice(1).map(fill => fill.slice(0, fill.indexOf("</fill>") + 7));
+  const bordersXml = styles.match(/<borders\b[^>]*>([\s\S]*?)<\/borders>/)?.[1] ?? "";
+  const borders = [...bordersXml.matchAll(/<border\b[^>]*>[\s\S]*?<\/border>/g)].map(match => match[0]);
+  const row34 = summary.match(/<row\b[^>]*\br="34"[^>]*>[\s\S]*?<\/row>/)?.[0];
+  const cellC34 = row34?.match(/<c\b[^>]*\br="C34"[^>]*\/?\s*>/)?.[0];
+  const styleIndex = Number(cellC34?.match(/\bs="(\d+)"/)?.[1]);
+
+  assert.ok(cellC34, "December month cell exists");
+  assert.match(cellStyles[styleIndex], /\bfillId="3"/, `C34 style ${styleIndex}: ${cellC34}`);
+  const row97 = summary.match(/<row\b[^>]*\br="97"[^>]*>[\s\S]*?<\/row>/)?.[0];
+  const cellD97 = row97?.match(/<c\b[^>]*\br="D97"[^>]*\/?\s*>/)?.[0];
+  assert.ok(cellD97, `D97 exists in ${row97?.slice(0, 300)}`);
+  const cellC97 = row97?.match(/<c\b[^>]*\br="C97"[^>]*\/?\s*>/)?.[0];
+  const monthStyleIndex = Number(cellC97?.match(/\bs="(\d+)"/)?.[1]);
+  assert.match(cellStyles[monthStyleIndex], /\bfillId="3"/, `C97 style ${monthStyleIndex}: ${cellC97}`);
+  assert.match(fills[3], /rgb="FF00B0F0"/);
+  const bottomStyleIndex = Number(cellD97?.match(/\bs="(\d+)"/)?.[1]);
+  const borderIndex = Number(cellStyles[bottomStyleIndex]?.match(/\bborderId="(\d+)"/)?.[1]);
+  assert.match(borders[borderIndex], /<bottom\b[^>]*\bstyle="[^\"]+"/, `D97 ${cellD97}, style ${bottomStyleIndex}: ${borders[borderIndex]}`);
+  for (const rowNumber of [34, 50, 66, 81, 97]) {
+    const rowTag = summary.match(new RegExp(`<row\\b[^>]*\\br="${rowNumber}"[^>]*>`))?.[0];
+    assert.match(rowTag, /\bthickBot="1"/, `December row ${rowNumber} has a bottom border`);
   }
 });
 
